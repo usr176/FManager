@@ -25,8 +25,7 @@ data class Item(val path: String, val dir: Boolean, val size: Long, val time: Lo
         "jpg", "jpeg", "png", "webp", "gif", "heic" -> "Images"
         "mp4", "mkv", "webm", "3gp", "mov" -> "Videos"
         "mp3", "m4a", "wav", "ogg", "flac", "opus" -> "Audio"
-        "pdf", "doc", "docx", "ppt", "pptx", "xls", "xlsx", "txt", "csv", "md", "log" -> "Docs"
-        "kt", "kts", "java", "py", "js", "ts", "c", "cpp", "h", "cs", "html", "css", "xml", "json", "sql", "sh", "yml", "gradle", "properties" -> "Code"
+        "pdf", "doc", "docx", "ppt", "pptx", "xls", "xlsx", "txt", "csv", "md", "log", "kt", "kts", "java", "py", "js", "ts", "c", "cpp", "h", "cs", "html", "css", "xml", "json", "sql", "sh", "yml", "gradle", "properties" -> "Docs"
         "apk" -> "APKs"
         "zip", "rar", "7z", "tar", "gz" -> "Archives"
         else -> "Other"
@@ -38,6 +37,7 @@ sealed interface Screen {
     data class Category(val name: String) : Screen
     data class Breakdown(val path: String, val name: String) : Screen
     data object Apps : Screen
+    data object Settings : Screen
     data object Explorer : Screen
     data class Open(val path: String) : Screen
 }
@@ -69,7 +69,7 @@ class Vm(app: Application) : AndroidViewModel(app) {
         return when {
             i.cat == "Images" -> "image"
             i.cat == "Videos" -> "video"
-            i.cat == "Code" || i.ext in listOf("txt", "md", "log", "csv") -> "text"
+            i.cat == "Docs" && i.ext !in listOf("pdf", "doc", "docx", "ppt", "pptx", "xls", "xlsx") -> "text"
             else -> null
         }
     }
@@ -83,11 +83,29 @@ class Vm(app: Application) : AndroidViewModel(app) {
     private var indexJob: Job? = null
 
     fun open(target: Screen) { val s = if (target is Screen.Folder && target.path == "/sdcard") Screen.Folder(root) else target; selected = emptySet(); query = null; type = "All"; stack.add(s); if (s is Screen.Folder) load(s.path) }
+    val locked get() = clip.isNotEmpty() || (Ops.status != null && !Ops.background)
     fun back() {
+        val top = stack.last()
         if (selected.isNotEmpty()) selected = emptySet()
-        else if (query != null && (stack.last() as? Screen.Category)?.name != "Search") query = null
+        else if (query != null && (top as? Screen.Category)?.name != "Search") query = null
         else if (dirty) askDiscard = true
-        else if (stack.size > 1) { stack.removeAt(stack.lastIndex); query = null; type = "All" }
+        else {
+            if (top is Screen.Folder && stack.getOrNull(1) == Screen.Explorer && vols.none { it.path == top.path }) {
+                val p = File(top.path).parent
+                if (p != null) {
+                    if ((stack[stack.size - 2] as? Screen.Folder)?.path == p) stack.removeAt(stack.lastIndex)
+                    else { stack[stack.lastIndex] = Screen.Folder(p); load(p) }
+                    return
+                }
+            }
+            if (locked && stack.size <= 2) return
+            if (stack.size > 1) { stack.removeAt(stack.lastIndex); query = null; type = "All" }
+        }
+    }
+    fun locate(dir: String) {
+        tab(true)
+        while (stack.size > 2) stack.removeAt(stack.lastIndex)
+        open(Screen.Folder(dir))
     }
     fun toggle(p: String) { selected = if (p in selected) selected - p else selected + p }
 
@@ -124,6 +142,7 @@ class Vm(app: Application) : AndroidViewModel(app) {
 
     private var saved = emptyList<Screen>()
     fun tab(explorer: Boolean) {
+        if (!explorer && locked) return
         val inside = stack.getOrNull(1) == Screen.Explorer
         if (explorer && inside) { while (stack.size > 2) stack.removeAt(stack.lastIndex) }
         else {
@@ -132,10 +151,6 @@ class Vm(app: Application) : AndroidViewModel(app) {
             if (explorer) { stack.add(Screen.Explorer); stack.addAll(saved); (stack.last() as? Screen.Folder)?.let { load(it.path) } }
         }
         selected = emptySet(); query = null; type = "All"
-    }
-
-    fun up(parent: String) {
-        if ((stack.getOrNull(stack.size - 2) as? Screen.Folder)?.path == parent) { selected = emptySet(); back() } else open(Screen.Folder(parent))
     }
 
     fun refresh() {
@@ -161,6 +176,15 @@ class Vm(app: Application) : AndroidViewModel(app) {
                     runCatching {
                         val path = f.path.substringBefore("/Android/")
                         if (Environment.isExternalStorageRemovable(f) && list.none { it.path == path }) {
+                            val fs = android.os.StatFs(path)
+                            list.add(Vol("SD card", path, fs.totalBytes, fs.availableBytes))
+                        }
+                    }
+                }
+                MediaStore.getExternalVolumeNames(c).filter { it != MediaStore.VOLUME_EXTERNAL_PRIMARY }.forEach { n ->
+                    runCatching {
+                        val path = "/storage/" + n.uppercase()
+                        if (list.none { it.path.equals(path, true) }) {
                             val fs = android.os.StatFs(path)
                             list.add(Vol("SD card", path, fs.totalBytes, fs.availableBytes))
                         }

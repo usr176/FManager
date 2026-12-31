@@ -161,12 +161,12 @@ data class AppInfo(val pkg: String, val name: String, val size: Long, val icon: 
 fun usageAllowed(c: Context) = c.getSystemService(AppOpsManager::class.java)
     .unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), c.packageName) == AppOpsManager.MODE_ALLOWED
 
-fun loadApps(c: Context): List<AppInfo> {
+fun loadApps(c: Context, all: Boolean = false): List<AppInfo> {
     val pm = c.packageManager
     val stats = c.getSystemService(StorageStatsManager::class.java)
     val full = usageAllowed(c)
     return pm.getInstalledApplications(0)
-        .filter { it.flags and ApplicationInfo.FLAG_SYSTEM == 0 || pm.getLaunchIntentForPackage(it.packageName) != null }
+        .filter { all || it.flags and ApplicationInfo.FLAG_SYSTEM == 0 || pm.getLaunchIntentForPackage(it.packageName) != null }
         .map { a ->
             val apk = (listOf(a.sourceDir) + a.splitSourceDirs.orEmpty()).sumOf { File(it).length() }
             val size = if (full) runCatching {
@@ -204,24 +204,44 @@ fun loadApps(c: Context): List<AppInfo> {
     val v = vm.vols.find { it.path == s.path }
     if (v == null) { T("Storage was removed", color = Dim, m = Modifier.padding(16.dp)); return }
     val internal = v.path == vm.root
-    val apps by produceState(0L, vm.tick) {
-        if (internal && usageAllowed(ctx)) value = withContext(Dispatchers.IO) { loadApps(ctx).sumOf { it.size } }
+    val apps by produceState<Long?>(null, vm.tick) {
+        if (internal && usageAllowed(ctx)) value = withContext(Dispatchers.IO) { loadApps(ctx, true).sumOf { it.size } }
     }
+    val colors = listOf(0xFF3B82F6, 0xFFEC4899, 0xFFA855F7, 0xFF22C55E, 0xFF14B8A6, 0xFFEAB308, 0xFFF97316, 0xFF64748B, 0xFFEF4444).map { Color(it) }
     val sums = vm.usage[v.path].orEmpty()
-    val used = v.total - v.free
-    var rows = Cats.map { it to (sums[it] ?: 0L) }
-    if (apps > 0) rows = rows + ("Apps" to apps)
-    rows = rows + ("System & other" to (used - rows.sumOf { it.second }).coerceAtLeast(0))
+    val files = Cats.dropLast(1).map { it to (sums[it] ?: 0L) }
+    // Same method as stock Android: whole volume minus the data partition
+    val system = if (internal) (v.total - android.os.Environment.getDataDirectory().totalSpace).coerceAtLeast(0) else 0L
+    val known = files + ("Apps" to (apps ?: 0L)) + ("System" to system)
+    val rows = known + ("Other" to (v.total - v.free - known.sumOf { it.second }).coerceAtLeast(0))
     Column(Modifier.verticalScroll(rememberScrollState()).padding(14.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        UsageBar(v.total, rows.map { it.second })
+        UsageBar(v.total, rows.map { it.second }, colors)
+        if (internal && apps == null && usageAllowed(ctx)) Row { Spinner(); T("Measuring apps…", 13, Dim, m = Modifier.padding(start = 10.dp)) }
         rows.forEachIndexed { n, (name, size) ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(10.dp).background(Shades[n % Shades.size]))
+            if (internal || (name != "Apps" && name != "System")) Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(10.dp).background(colors[n]))
                 T(name, m = Modifier.weight(1f).padding(start = 10.dp)); T(Formatter.formatShortFileSize(ctx, size), 12, Dim)
             }
         }
         if (internal && !usageAllowed(ctx)) Btn("Allow usage access for app sizes", false) { ctx.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
-        Btn("Browse files") { vm.open(Screen.Folder(v.path)) }
+    }
+}
+
+@Composable fun SettingsPage(vm: Vm) {
+    val ctx = LocalContext.current
+    val version = remember { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "" }
+    val repo = "https://github.com/usr176/FManager"
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        T("Theme", 12, Dim, true)
+        Column(Modifier.fillMaxWidth().card().padding(6.dp)) {
+            listOf("System default", "Light", "Dark").forEachIndexed { n, s -> Option(s, vm.theme == n) { vm.saveTheme(n) } }
+        }
+        Box(Modifier.padding(vertical = 12.dp).fillMaxWidth().height(1.dp).background(Line))
+        T("About", 12, Dim, true)
+        T("Developer: usr17")
+        T("Version: $version")
+        Btn("GitHub repository", false) { runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(repo))) } }
+        T(repo, 11, Dim)
     }
 }
 
@@ -252,15 +272,7 @@ private fun details(paths: List<String>): List<Pair<String, String>> {
     out.add("Last access" to date.format(Date(a.lastAccessTime().toMillis())))
     out.add("Created" to "Unavailable")
     out.add("Permissions" to perms(Os.stat(f.path).st_mode))
-    runCatching {
-        val mount = File("/proc/mounts").readLines().map { it.split(" ") }
-            .filter { f.path.startsWith(it[1] + "/") }.maxByOrNull { it[1].length }!!
-        out.add("FS path" to mount[1]); out.add("FS type" to mount[2])
-    }
     if (f.isFile) {
-        val md = MessageDigest.getInstance("MD5")
-        f.inputStream().use { i -> val buf = ByteArray(1 shl 16); while (true) { val n = i.read(buf); if (n < 0) break; md.update(buf, 0, n) } }
-        out.add("MD5" to md.digest().joinToString("") { "%02x".format(it) })
         val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(f.path, o)
         if (o.outWidth > 0) out.add("Resolution" to "${o.outWidth}x${o.outHeight}")
@@ -288,10 +300,6 @@ private fun details(paths: List<String>): List<Pair<String, String>> {
         }
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Btn("Copy", false) {
-            val text = name + "\n" + rows.joinToString("\n") { "${it.first}: ${it.second}" }
-            ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("info", text))
-        }
         Btn("OK", onClick = close)
     }
 }

@@ -15,10 +15,11 @@ object Ops {
     var status by mutableStateOf<String?>(null); private set
     var bytes by mutableStateOf(0L)
     @Volatile var cancelled = false
+    var background by mutableStateOf(false)
 
     fun run(c: Context, label: String, block: () -> Unit, done: () -> Unit): Boolean {
         if (status != null) return false
-        status = label; bytes = 0; cancelled = false
+        status = label; bytes = 0; cancelled = false; background = false
         val app = c.applicationContext
         app.startForegroundService(Intent(app, TransferService::class.java))
         scope.launch {
@@ -82,7 +83,7 @@ class TransferService : Service() {
         nm.createNotificationChannel(NotificationChannel("ops", "File operations", NotificationManager.IMPORTANCE_LOW))
         fun note() = Notification.Builder(this, "ops").setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle(Ops.status ?: "Finishing").setContentText("${Ops.bytes / 1048576} MB processed")
-            .setOnlyAlertOnce(true).build()
+            .setOnlyAlertOnce(true).apply { if (android.os.Build.VERSION.SDK_INT >= 31) setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE) }.build()
         startForeground(1, note())
         job?.cancel()
         job = scope.launch {

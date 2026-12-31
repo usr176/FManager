@@ -18,12 +18,15 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 
 val Shades = listOf(0xFFFF5A00, 0xFFFF7A14, 0xFFFF9326, 0xFFFFA940, 0xFFFFBE66, 0xFFFFD08C, 0xFFC2540A, 0xFF9A3F0C).map { Color(it) }
-val Cats = listOf("Images", "Videos", "Audio", "Docs", "Code", "APKs", "Archives", "Other")
+val Cats = listOf("Images", "Videos", "Audio", "Docs", "APKs", "Archives", "Other")
+val Teals = listOf(0xFF0F766E, 0xFF0D9488, 0xFF14B8A6, 0xFF2DD4BF, 0xFF5EEAD4, 0xFF99F6E4, 0xFF115E59).map { Color(it) }
 
 fun List<Item>.arrange(q: String, type: String, sort: String): List<Item> {
     val l = filter { it.name.contains(q, true) && (type == "All" || (type == "Folders" && it.dir) || (!it.dir && it.cat == type)) }
@@ -42,7 +45,7 @@ fun List<Item>.arrange(q: String, type: String, sort: String): List<Item> {
         verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
 }
 @Composable fun Option(s: String, on: Boolean, click: () -> Unit) =
-    Row(Modifier.fillMaxWidth().clickable(onClick = click).padding(8.dp)) { T(s, color = if (on) Orange else Fg, bold = on) }
+    Row(Modifier.fillMaxWidth().clickable(onClick = click).padding(8.dp)) { T(s, color = if (on) Accent else Fg, bold = on) }
 
 @Composable fun Main(vm: Vm) {
     BackHandler(vm.stack.size > 1 || vm.selected.isNotEmpty() || vm.query != null) { vm.back() }
@@ -64,6 +67,7 @@ fun List<Item>.arrange(q: String, type: String, sort: String): List<Item> {
                 vm.selected.isNotEmpty() -> "${vm.selected.size} selected"
                 screen is Screen.Folder -> vm.vols.find { it.path == screen.path }?.name ?: File(screen.path).name.ifEmpty { "Root /" }
                 screen == Screen.Explorer -> "Explorer"
+                screen == Screen.Settings -> "Settings"
                 screen is Screen.Category -> screen.name
                 screen is Screen.Breakdown -> screen.name
                 screen is Screen.Open -> File(screen.path).name
@@ -74,7 +78,7 @@ fun List<Item>.arrange(q: String, type: String, sort: String): List<Item> {
             if (vm.clip.isNotEmpty() && screen is Screen.Folder && Ops.status == null && screen.path !in vm.warnings && screen.path.startsWith("/storage/")) IconBtn("paste") { vm.paste(screen.path) }
             if (vm.selected.isNotEmpty()) IconBtn("more") { menu = true }
             else if (screen == Screen.Home) {
-                IconBtn("settings") { panel = "theme" }
+                IconBtn("settings") { vm.open(Screen.Settings) }
                 IconBtn("search") { vm.open(Screen.Category("Search")); vm.query = "" }
             } else if (browsing) {
                 IconBtn("search") { vm.query = if (vm.query == null) "" else null }
@@ -84,7 +88,8 @@ fun List<Item>.arrange(q: String, type: String, sort: String): List<Item> {
         val q = vm.query
         if (browsing && q != null) BasicTextField(q, { vm.query = it }, Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp).card().padding(14.dp),
             singleLine = true, textStyle = TextStyle(color = Fg, fontSize = 16.sp, fontFamily = SF), cursorBrush = SolidColor(Orange))
-        Box(Modifier.weight(1f)) { when (screen) {
+        Crossfade(screen, Modifier.weight(1f), tween(180), label = "screen") { screen -> when (screen) {
+            Screen.Settings -> SettingsPage(vm)
             Screen.Home -> Home(vm)
             Screen.Explorer -> Explorer(vm)
             Screen.Apps -> Apps(vm)
@@ -100,9 +105,6 @@ fun List<Item>.arrange(q: String, type: String, sort: String): List<Item> {
                     T("⚠ Restricted folder", 16, Orange, true)
                     BasicText(warning, style = TextStyle(color = Dim, fontSize = 13.sp, fontFamily = SF))
                 } else LazyColumn(Modifier.fillMaxSize(), state = vm.scroll.getOrPut(screen.path) { LazyListState() }) {
-                    File(screen.path).parent?.let { p ->
-                        item { Row(Modifier.fillMaxWidth().clickable { vm.up(p) }.padding(14.dp, 12.dp)) { Ic("back", Orange); T("..  Up one level", color = Dim, m = Modifier.padding(start = 30.dp)) } }
-                    }
                     if (raw != null && raw.isEmpty()) item { T("Empty folder", color = Dim, m = Modifier.padding(16.dp)) }
                     items(list, key = { it.path }) { FileRow(vm, it) }
                 }
@@ -121,7 +123,8 @@ fun List<Item>.arrange(q: String, type: String, sort: String): List<Item> {
                 val days by produceState(emptyMap<String, List<Item>>(), list) {
                     value = withContext(Dispatchers.Default) { list.groupBy { if (vm.sort == "Default") day(it.time) else vm.sort } }
                 }
-                if (screen.name == "Images" || screen.name == "Videos") LazyVerticalGrid(GridCells.Fixed(4), Modifier.fillMaxSize(),
+                if (list.isEmpty()) T(if (screen.name == "Search" && (q?.length ?: 0) < 2) "Type at least 2 letters" else "No files here", color = Dim, m = Modifier.padding(16.dp))
+                else if (screen.name == "Images" || screen.name == "Videos") LazyVerticalGrid(GridCells.Fixed(4), Modifier.fillMaxSize(),
                     horizontalArrangement = Arrangement.spacedBy(3.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     days.forEach { (d, files) ->
                         item(key = d, span = { GridItemSpan(maxLineSpan) }) { T(d, 12, Dim, true, Modifier.padding(14.dp, 12.dp)) }
@@ -137,10 +140,6 @@ fun List<Item>.arrange(q: String, type: String, sort: String): List<Item> {
         } }
         if (screen == Screen.Home || screen == Screen.Explorer || screen is Screen.Folder) BottomBar(vm)
     }
-    if (panel == "theme") Sheet({ panel = "" }) {
-        T("Theme", 18, bold = true)
-        listOf("System default", "Light", "Dark").forEachIndexed { n, s -> Option(s, vm.theme == n) { vm.saveTheme(n); panel = "" } }
-    }
     if (panel == "filter") Sheet({ panel = "" }) {
         T("Type", 12, Dim, true)
         FlowRow { (listOf("All", "Folders") + Cats).forEach { s ->
@@ -154,12 +153,14 @@ fun List<Item>.arrange(q: String, type: String, sort: String): List<Item> {
         val one = vm.selected.size == 1
         val zip = one && vm.selected.first().endsWith(".zip", true)
         Column {
-            listOf("Open", "Copy", "Cut", "Rename", "Compress", "Extract", "Share", "Delete", "Properties")
-                .filter { (one || (it != "Open" && it != "Rename")) && (it != "Extract" || zip) }
+            listOf("Open", "Open location", "Copy", "Cut", "Rename", "Compress", "Extract", "Share", "Delete", "Properties")
+                .filter { (one || (it != "Open" && it != "Rename")) && (it != "Open location" || (one && (screen == Screen.Home || screen is Screen.Category))) && (it != "Extract" || zip) }
                 .forEach { a ->
                     Row(Modifier.fillMaxWidth().clickable {
                         menu = false
+                        val dir = File(vm.selected.first()).parent ?: vm.root
                         when (a) {
+                            "Open location" -> vm.locate(dir)
                             "Open" -> {
                                 val f = File(vm.selected.first())
                                 vm.selected = emptySet()
@@ -167,11 +168,11 @@ fun List<Item>.arrange(q: String, type: String, sort: String): List<Item> {
                             }
                             "Copy", "Cut" -> {
                                 vm.cut = a == "Cut"; vm.clip = vm.selected.toList(); vm.selected = emptySet()
-                                if (vm.stack.last() !is Screen.Folder) vm.open(Screen.Folder(vm.root))
+                                if (vm.stack.last() !is Screen.Folder) vm.locate(dir)
                             }
                             "Share" -> share(ctx, vm.selected)
-                            "Compress" -> vm.compress()
-                            "Extract" -> vm.extract()
+                            "Compress" -> { vm.compress(); if (screen !is Screen.Folder) vm.locate(dir) }
+                            "Extract" -> { vm.extract(); if (screen !is Screen.Folder) vm.locate(dir) }
                             else -> dialog = a
                         }
                     }.padding(8.dp, 13.dp)) { Ic(a); T(a, m = Modifier.padding(start = 14.dp)) }
@@ -187,7 +188,16 @@ fun List<Item>.arrange(q: String, type: String, sort: String): List<Item> {
             singleLine = true, textStyle = TextStyle(color = Fg, fontSize = 15.sp, fontFamily = SF), cursorBrush = SolidColor(Orange))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Btn("Cancel", false) { dialog = "" }
-            Btn(dialog) { if (dialog == "Delete") vm.delete() else vm.rename(first, name.trim()); dialog = "" }
+            Btn(dialog) { if (dialog == "Delete") vm.delete() else vm.rename(first, name.trim()); dialog = ""; if (screen !is Screen.Folder) vm.locate(File(first).parent ?: vm.root) }
+        }
+    }
+    val job = Ops.status
+    if (job != null && job != "Renaming" && !Ops.background) Sheet({}) {
+        Row(verticalAlignment = Alignment.CenterVertically) { Spinner(); T(job, 16, bold = true, m = Modifier.padding(start = 12.dp)) }
+        T("${Formatter.formatFileSize(ctx, Ops.bytes)} processed", 13, Dim)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Btn("Run in background") { Ops.background = true }
+            Btn("Cancel", false) { Ops.cancelled = true }
         }
     }
     if (vm.askDiscard) Sheet({ vm.askDiscard = false }) {
@@ -199,23 +209,37 @@ fun List<Item>.arrange(q: String, type: String, sort: String): List<Item> {
     }
 }
 
-@Composable fun UsageBar(total: Long, parts: List<Long>) = Row(Modifier.fillMaxWidth().height(10.dp).background(Line)) {
+@Composable fun StorageCard(vm: Vm, v: Vol, title: String, color: Color, colors: List<Color>) {
+    val ctx = LocalContext.current
+    val used = v.total - v.free
+    val known = Cats.map { vm.usage[v.path]?.get(it) ?: 0L }
+    Column(Modifier.fillMaxWidth().card().clickable { vm.open(Screen.Breakdown(v.path, title)) }.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) { Ic(if (title == "SD Card") "sd" else "drive", color); T(title, 14, color, true, Modifier.padding(start = 8.dp)) }
+        UsageBar(v.total, known + (used - known.sum()), colors)
+        listOf("Total" to v.total, "Used" to used, "Free" to v.free).forEach { (k, n) ->
+            Row { T(k, 13, Dim, m = Modifier.weight(1f)); T(Formatter.formatShortFileSize(ctx, n), 13, bold = true) }
+        }
+    }
+}
+
+@Composable fun UsageBar(total: Long, parts: List<Long>, colors: List<Color>) = Row(Modifier.fillMaxWidth().height(10.dp).background(Line)) {
     var rest = total.coerceAtLeast(1)
     parts.forEachIndexed { n, p ->
         val w = p.coerceIn(0, rest); rest -= w
-        if (w > 0) Box(Modifier.weight(w.toFloat()).fillMaxHeight().background(Shades[n % Shades.size]))
+        if (w > 0) Box(Modifier.weight(w.toFloat()).fillMaxHeight().background(colors[n % colors.size]))
     }
     if (rest > 0) Spacer(Modifier.weight(rest.toFloat()))
 }
 
 @Composable fun Home(vm: Vm) = BoxWithConstraints(Modifier.fillMaxSize()) {
     val full = maxHeight
+    val wide = maxWidth > 600.dp
     val ctx = LocalContext.current
     fun fmt(n: Long) = Formatter.formatShortFileSize(ctx, n)
     LazyColumn(Modifier.fillMaxSize()) {
         item {
             Column(Modifier.heightIn(min = full).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("Images", "Videos", "Audio", "Docs", "Downloads", "APKs", "Archives", "Apps").chunked(4).forEach { row ->
+                listOf("Images", "Videos", "Audio", "Docs", "Downloads", "APKs", "Archives", "Apps").chunked(if (wide) 8 else 4).forEach { row ->
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         row.forEach { c ->
                             Column(Modifier.weight(1f).card().clickable { vm.open(if (c == "Apps") Screen.Apps else Screen.Category(c)) }.padding(vertical = 16.dp),
@@ -225,26 +249,23 @@ fun List<Item>.arrange(q: String, type: String, sort: String): List<Item> {
                         }
                     }
                 }
-                vm.vols.forEach { v ->
-                    val used = v.total - v.free
-                    val sums = vm.usage[v.path].orEmpty()
-                    val known = Cats.map { sums[it] ?: 0L }
-                    Column(Modifier.fillMaxWidth().card().clickable { vm.open(Screen.Breakdown(v.path, v.name)) }.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        T(v.name, 14, bold = true)
-                        UsageBar(v.total, known + (used - known.sum()))
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            T("Total ${fmt(v.total)}", 12, Dim); T("Used ${fmt(used)}", 12, Dim); T("Free ${fmt(v.free)}", 12, Dim)
-                        }
-                    }
+                vm.vols.firstOrNull()?.let { StorageCard(vm, it, "Internal Storage", Accent, Shades) }
+                val cards = vm.vols.drop(1)
+                cards.forEach { StorageCard(vm, it, "SD Card", Teal, Teals) }
+                if (cards.isEmpty()) Column(Modifier.fillMaxWidth().card().padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) { Ic("sd", Teal); T("SD Card", 14, Teal, true, Modifier.padding(start = 8.dp)) }
+                    BasicText("No card found. A card set up as internal storage is merged by Android and can't be shown on its own.", style = TextStyle(color = Dim, fontSize = 13.sp, fontFamily = SF))
+                    val sm = ctx.getSystemService(android.os.storage.StorageManager::class.java)
+                    BasicText("Android reports: " + sm.storageVolumes.joinToString { "${it.getDescription(ctx)} (${it.state}, ${if (it.isRemovable) "removable" else "built-in"})" },
+                        style = TextStyle(color = Dim, fontSize = 11.sp, fontFamily = SF))
                 }
-                if (vm.vols.size < 2) Box(Modifier.fillMaxWidth().card().padding(18.dp)) { BasicText("No separate SD card found. A card set up as internal storage is merged by Android and can't be shown on its own.", style = TextStyle(color = Dim, fontSize = 13.sp, fontFamily = SF)) }
                 Spacer(Modifier.weight(1f))
                 T("Swipe up for recent files", 12, Dim, m = Modifier.align(Alignment.CenterHorizontally))
             }
         }
         vm.recent.forEach { (header, list) ->
             item(key = header) { T(header, 12, Dim, true, Modifier.padding(14.dp, 12.dp)) }
-            items(list, key = { it.path }) { FileRow(vm, it) }
+            items(list, key = { it.path }) { FileRow(vm, it, date = false) }
         }
     }
 }
@@ -272,7 +293,7 @@ fun List<Item>.arrange(q: String, type: String, sort: String): List<Item> {
 @Composable fun BottomBar(vm: Vm) = Row(Modifier.fillMaxWidth().background(Card)) {
     val inside = vm.stack.any { it == Screen.Explorer || it is Screen.Folder }
     listOf(Triple("Home", "home", false), Triple("Explorer", "All files", true)).forEach { (label, icon, explorer) ->
-        val color = if (inside == explorer) Orange else Dim
+        val color = if (inside == explorer) Accent else Dim
         Column(Modifier.weight(1f).clickable { vm.tab(explorer) }.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Ic(icon, color); T(label, 11, color)
         }

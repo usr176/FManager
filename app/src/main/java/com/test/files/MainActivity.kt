@@ -16,6 +16,7 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.*
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.core.view.WindowCompat
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -83,6 +84,12 @@ val Line get() = Color(if (dark) 0xFF27272A else 0xFFE4E4E7)
 val Fg get() = Color(if (dark) 0xFFFAFAFA else 0xFF09090B)
 val Dim get() = Color(if (dark) 0xFFA1A1AA else 0xFF71717A)
 val Orange = Color(0xFFFF7A14)
+val Accent get() = if (dark) Orange else Color(0xFFB45309)
+val Teal get() = Color(if (dark) 0xFF2DD4BF else 0xFF0F766E)
+@Composable fun Modifier.ring(): Modifier {
+    var on by remember { mutableStateOf(false) }
+    return onFocusChanged { on = it.isFocused }.border(2.dp, if (on) Fg else Color.Transparent, Shape)
+}
 private val FolderIcon = ImageVector.Builder("folder", 24.dp, 24.dp, 24f, 24f).addPath(
     PathParser().parsePathString("M2 6a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z").toNodes(),
     fill = Brush.linearGradient(listOf(Color(0xFFFFAE1F), Color(0xFFFF6A00)), Offset.Zero, Offset(24f, 24f))
@@ -108,36 +115,46 @@ val Icons = mapOf(
     "Compress" to "M3 4h18v5H3zM5 9v11h14V9M10 13h4", "Extract" to "M12 15V3M7 8l5-5 5 5M4 14v7h16v-7",
     "home" to "M3 11l9-8 9 8M5 10v10h14V10",
     "Apps" to "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z",
-    "settings" to "M4 7h10M18 7h2M4 17h2M10 17h10M14 4v6M8 14v6", "filter" to "M4 5h16l-6 7v6l-4 2v-8z",
+    "settings" to "M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6M10 3h4l.5 3 2.6 1.5 2.800-1.1 2 3.500-2.300 2v2.2l2.300 2-2 3.500-2.800-1.1-2.600 1.5-.5 3h-4l-.5-3-2.600-1.5-2.800 1.1-2-3.500 2.300-2v-2.2l-2.300-2 2-3.500 2.800 1.1L9.500 6z",
+    "drive" to "M3 13h18v7H3zM3 13l3-9h12l3 9M7 16.500h.01", "sd" to "M9 2h10v20H5V6zM10 5v4M13 5v4M16 5v4", "Open location" to "M3 5h6l2 3h10v11H3zM10 13h6M13 10l3 3-3 3",
+    "filter" to "M4 5h16l-6 7v6l-4 2v-8z",
     "Delete" to "M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14", "Properties" to "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M12 11v6M12 7h.01"
 ).mapValues { icon(it.value) }
 
 @Composable fun Ic(k: String, tint: Color = Fg) = Image(Icons.getValue(k), k, Modifier.size(20.dp), colorFilter = ColorFilter.tint(tint))
 @Composable fun T(s: String, size: Int = 14, color: Color = Fg, bold: Boolean = false, m: Modifier = Modifier) =
     BasicText(s, m, TextStyle(color = color, fontFamily = SF, fontSize = size.sp, fontWeight = if (bold) FontWeight.SemiBold else FontWeight.Normal), maxLines = 1, overflow = TextOverflow.Ellipsis)
-@Composable fun IconBtn(k: String, click: () -> Unit) = Box(Modifier.size(44.dp).clip(Shape).clickable(onClick = click), Alignment.Center) { Ic(k) }
+@Composable fun IconBtn(k: String, click: () -> Unit) = Box(Modifier.size(44.dp).ring().clip(Shape).clickable(onClick = click), Alignment.Center) { Ic(k) }
 @Composable fun Btn(s: String, primary: Boolean = true, onClick: () -> Unit) {
     val src = remember { MutableInteractionSource() }
     val down by src.collectIsPressedAsState()
     val color = if (primary) { if (down) Color(0xFFC2540A) else Orange } else { if (down) Line else Card }
-    Box(Modifier.clip(Shape).background(color).border(1.dp, if (primary) color else Line, Shape)
-        .clickable(src, null, onClick = onClick).padding(16.dp, 12.dp)) { T(s, color = if (primary) Color.White else Fg, bold = primary) }
+    Box(Modifier.ring().clip(Shape).background(color).border(1.dp, if (primary) color else Line, Shape)
+        .clickable(src, null, onClick = onClick).padding(16.dp, 12.dp)) { T(s, color = if (primary) Color(0xFF09090B) else Fg, bold = primary) }
 }
+
+private val Page by lazy { icon("M6 2h8l5 5v15H6zM14 2v6h5") }
 
 @Composable fun Badge(i: Item) {
-    val color = when (i.ext) {
-        "pdf" -> 0xFFDC2626; "doc", "docx" -> 0xFF2563EB; "ppt", "pptx" -> 0xFFEA580C
-        "xls", "xlsx", "csv" -> 0xFF16A34A; "zip", "rar", "7z" -> 0xFFA16207; "apk" -> 0xFF15803D
+    val color = Color(when (i.ext) {
+        "pdf" -> 0xFFDC2626; "doc", "docx" -> 0xFF2563EB; "ppt", "pptx" -> 0xFFC2410C
+        "xls", "xlsx", "csv" -> 0xFF15803D; "zip", "rar", "7z" -> 0xFF92400E; "apk" -> 0xFF047857
+        "mp3", "m4a", "wav", "ogg", "flac" -> 0xFF0E7490
         else -> 0xFF52525B
-    }
-    Box(Modifier.size(38.dp).clip(RoundedCornerShape(8.dp)).background(if (i.dir) Color.Transparent else Color(color)), Alignment.Center) {
-        if (i.dir) Image(FolderIcon, "Folder", Modifier.fillMaxSize()) else T(i.ext.take(4).uppercase().ifEmpty { "FILE" }, 9, Color.White, true)
-        if (!i.dir && (i.cat == "Images" || i.cat == "Videos"))
-            AsyncImage(File(i.path), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+    })
+    Box(Modifier.size(38.dp), Alignment.Center) {
+        if (i.dir) Image(FolderIcon, "Folder", Modifier.fillMaxSize())
+        else {
+            Image(Page, null, Modifier.fillMaxSize(), colorFilter = ColorFilter.tint(color))
+            Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp).background(color, RoundedCornerShape(3.dp)).padding(horizontal = 3.dp)) {
+                T(i.ext.take(4).uppercase().ifEmpty { "FILE" }, 8, Color.White, true)
+            }
+            if (i.cat == "Images" || i.cat == "Videos") AsyncImage(File(i.path), null, Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp)), contentScale = ContentScale.Crop)
+        }
     }
 }
 
-@Composable fun FileRow(vm: Vm, i: Item) {
+@Composable fun FileRow(vm: Vm, i: Item, date: Boolean = true) {
     val ctx = LocalContext.current
     val on = i.path in vm.selected
     Row(
@@ -152,7 +169,7 @@ val Icons = mapOf(
         Badge(i)
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
             T(i.name)
-            T(if (i.dir) (if (i.time == 0L) "Folder" else "Folder · ${day(i.time)}") else "${Formatter.formatShortFileSize(ctx, i.size)} · ${day(i.time)}", 11, Dim)
+            T(if (i.dir) (if (i.time == 0L) "Folder" else "Folder · ${day(i.time)}") else Formatter.formatShortFileSize(ctx, i.size) + if (date) " · ${day(i.time)}" else "", 11, Dim)
         }
         if (on) T("✓", 16, bold = true)
     }
