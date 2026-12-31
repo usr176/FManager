@@ -62,7 +62,8 @@ fun List<Item>.arrange(q: String, type: String, sort: String): List<Item> {
                 Ops.status != null -> "${Ops.status} · ${Ops.bytes / 1048576} MB"
                 vm.clip.isNotEmpty() -> "${if (vm.cut) "Move" else "Copy"} · ${vm.clip.size} items"
                 vm.selected.isNotEmpty() -> "${vm.selected.size} selected"
-                screen is Screen.Folder -> vm.vols.find { it.path == screen.path }?.name ?: File(screen.path).name
+                screen is Screen.Folder -> vm.vols.find { it.path == screen.path }?.name ?: File(screen.path).name.ifEmpty { "Root /" }
+                screen == Screen.Explorer -> "Explorer"
                 screen is Screen.Category -> screen.name
                 screen is Screen.Breakdown -> screen.name
                 screen is Screen.Open -> File(screen.path).name
@@ -70,7 +71,7 @@ fun List<Item>.arrange(q: String, type: String, sort: String): List<Item> {
                 else -> "FManager"
             }
             T(title, 18, bold = true, m = Modifier.weight(1f).padding(horizontal = 6.dp))
-            if (vm.clip.isNotEmpty() && screen is Screen.Folder && Ops.status == null && screen.path !in vm.warnings) IconBtn("paste") { vm.paste(screen.path) }
+            if (vm.clip.isNotEmpty() && screen is Screen.Folder && Ops.status == null && screen.path !in vm.warnings && screen.path.startsWith("/storage/")) IconBtn("paste") { vm.paste(screen.path) }
             if (vm.selected.isNotEmpty()) IconBtn("more") { menu = true }
             else if (screen == Screen.Home) {
                 IconBtn("settings") { panel = "theme" }
@@ -83,8 +84,9 @@ fun List<Item>.arrange(q: String, type: String, sort: String): List<Item> {
         val q = vm.query
         if (browsing && q != null) BasicTextField(q, { vm.query = it }, Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp).card().padding(14.dp),
             singleLine = true, textStyle = TextStyle(color = Fg, fontSize = 16.sp, fontFamily = SF), cursorBrush = SolidColor(Orange))
-        when (screen) {
+        Box(Modifier.weight(1f)) { when (screen) {
             Screen.Home -> Home(vm)
+            Screen.Explorer -> Explorer(vm)
             Screen.Apps -> Apps(vm)
             is Screen.Breakdown -> Breakdown(vm, screen)
             is Screen.Open -> key(screen.path) { Viewer(vm, screen) }
@@ -98,6 +100,9 @@ fun List<Item>.arrange(q: String, type: String, sort: String): List<Item> {
                     T("⚠ Restricted folder", 16, Orange, true)
                     BasicText(warning, style = TextStyle(color = Dim, fontSize = 13.sp, fontFamily = SF))
                 } else LazyColumn(Modifier.fillMaxSize(), state = vm.scroll.getOrPut(screen.path) { LazyListState() }) {
+                    File(screen.path).parent?.let { p ->
+                        item { Row(Modifier.fillMaxWidth().clickable { vm.up(p) }.padding(14.dp, 12.dp)) { Ic("back", Orange); T("..  Up one level", color = Dim, m = Modifier.padding(start = 30.dp)) } }
+                    }
                     if (raw != null && raw.isEmpty()) item { T("Empty folder", color = Dim, m = Modifier.padding(16.dp)) }
                     items(list, key = { it.path }) { FileRow(vm, it) }
                 }
@@ -129,7 +134,8 @@ fun List<Item>.arrange(q: String, type: String, sort: String): List<Item> {
                     }
                 }
             }
-        }
+        } }
+        if (screen == Screen.Home || screen == Screen.Explorer || screen is Screen.Folder) BottomBar(vm)
     }
     if (panel == "theme") Sheet({ panel = "" }) {
         T("Theme", 18, bold = true)
@@ -231,7 +237,7 @@ fun List<Item>.arrange(q: String, type: String, sort: String): List<Item> {
                         }
                     }
                 }
-                if (vm.vols.size < 2) Box(Modifier.fillMaxWidth().card().padding(18.dp)) { T("No SD card detected", 13, Dim) }
+                if (vm.vols.size < 2) Box(Modifier.fillMaxWidth().card().padding(18.dp)) { BasicText("No separate SD card found. A card set up as internal storage is merged by Android and can't be shown on its own.", style = TextStyle(color = Dim, fontSize = 13.sp, fontFamily = SF)) }
                 Spacer(Modifier.weight(1f))
                 T("Swipe up for recent files", 12, Dim, m = Modifier.align(Alignment.CenterHorizontally))
             }
@@ -250,5 +256,25 @@ fun List<Item>.arrange(q: String, type: String, sort: String): List<Item> {
         onClick = { if (vm.selected.isNotEmpty()) vm.toggle(i.path) else vm.openFile(ctx, i) })) {
         AsyncImage(File(i.path), i.name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         if (i.path in vm.selected) Box(Modifier.fillMaxSize().background(Color(0x99FF6A00)), Alignment.Center) { T("✓", 22, bold = true) }
+    }
+}
+
+@Composable fun Explorer(vm: Vm) = LazyColumn(Modifier.fillMaxSize()) {
+    val places = vm.vols.map { it.name to it.path } + listOf("Root" to "/", "Storage" to "/storage", "System" to "/system")
+    items(places, key = { it.second }) { (name, path) ->
+        Row(Modifier.fillMaxWidth().clickable { vm.open(Screen.Folder(path)) }.padding(14.dp, 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Badge(Item(path, true, 0, 0))
+            Column(Modifier.padding(start = 12.dp)) { T(name); T(path, 11, Dim) }
+        }
+    }
+}
+
+@Composable fun BottomBar(vm: Vm) = Row(Modifier.fillMaxWidth().background(Card)) {
+    val inside = vm.stack.any { it == Screen.Explorer || it is Screen.Folder }
+    listOf(Triple("Home", "home", false), Triple("Explorer", "All files", true)).forEach { (label, icon, explorer) ->
+        val color = if (inside == explorer) Orange else Dim
+        Column(Modifier.weight(1f).clickable { vm.tab(explorer) }.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Ic(icon, color); T(label, 11, color)
+        }
     }
 }

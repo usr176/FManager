@@ -4,7 +4,7 @@ plugins {
 android {
     namespace = "com.test.files"
     compileSdk = 35
-    defaultConfig { applicationId = "com.test.files"; minSdk = 30; targetSdk = 35; versionCode = 2; versionName = "0.2-pre" }
+    defaultConfig { applicationId = "com.test.files"; minSdk = 30; targetSdk = 35; versionCode = 3; versionName = "0.2.1-pre" }
     buildTypes { release {
         isMinifyEnabled = true; isShrinkResources = true
         proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))

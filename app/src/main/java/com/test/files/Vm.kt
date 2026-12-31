@@ -38,6 +38,7 @@ sealed interface Screen {
     data class Category(val name: String) : Screen
     data class Breakdown(val path: String, val name: String) : Screen
     data object Apps : Screen
+    data object Explorer : Screen
     data class Open(val path: String) : Screen
 }
 
@@ -81,7 +82,7 @@ class Vm(app: Application) : AndroidViewModel(app) {
     val warnings = mutableStateMapOf<String, String>()
     private var indexJob: Job? = null
 
-    fun open(s: Screen) { selected = emptySet(); query = null; type = "All"; stack.add(s); if (s is Screen.Folder) load(s.path) }
+    fun open(target: Screen) { val s = if (target is Screen.Folder && target.path == "/sdcard") Screen.Folder(root) else target; selected = emptySet(); query = null; type = "All"; stack.add(s); if (s is Screen.Folder) load(s.path) }
     fun back() {
         if (selected.isNotEmpty()) selected = emptySet()
         else if (query != null && (stack.last() as? Screen.Category)?.name != "Search") query = null
@@ -94,20 +95,47 @@ class Vm(app: Application) : AndroidViewModel(app) {
         val warning = when {
             restricted(path) -> "Android blocks apps from opening this folder, even with All files access."
             !File(path).exists() -> "This folder no longer exists."
-            withContext(Dispatchers.IO) { File(path).list() } == null -> "You don't have permission to read this folder."
+            withContext(Dispatchers.IO) { names(path) } == null -> "You don't have permission to read this folder."
             else -> null
         }
         if (warning != null) { warnings[path] = warning; folders[path] = emptyList(); return@launch }
         warnings.remove(path)
         folders[path] = withContext(Dispatchers.IO) {
-            File(path).list().orEmpty().mapNotNull { n ->
+            names(path).orEmpty().mapNotNull { n ->
                 runCatching {
                     val f = File(path, n)
                     val a = Files.readAttributes(f.toPath(), BasicFileAttributes::class.java)
                     Item(f.path, a.isDirectory, a.size(), a.lastModifiedTime().toMillis())
-                }.getOrNull()
+                }.getOrElse { Item(File(path, n).path, true, 0, 0) }
             }.sortedWith(compareBy<Item> { !it.dir }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name })
         }
+    }
+
+    private fun names(path: String): List<String>? {
+        File(path).list()?.let { return it.toList() }
+        val known = when (path) {
+            "/" -> listOf("sdcard", "storage", "system", "system_ext", "vendor", "product", "data", "apex", "etc", "mnt", "root", "usr")
+            "/storage" -> listOf("emulated") + vols.drop(1).map { File(it.path).name }
+            "/storage/emulated" -> listOf("0")
+            else -> return null
+        }
+        return known.filter { File(path, it).exists() }.ifEmpty { null }
+    }
+
+    private var saved = emptyList<Screen>()
+    fun tab(explorer: Boolean) {
+        val inside = stack.getOrNull(1) == Screen.Explorer
+        if (explorer && inside) { while (stack.size > 2) stack.removeAt(stack.lastIndex) }
+        else {
+            if (inside) saved = stack.drop(2)
+            while (stack.size > 1) stack.removeAt(stack.lastIndex)
+            if (explorer) { stack.add(Screen.Explorer); stack.addAll(saved); (stack.last() as? Screen.Folder)?.let { load(it.path) } }
+        }
+        selected = emptySet(); query = null; type = "All"
+    }
+
+    fun up(parent: String) {
+        if ((stack.getOrNull(stack.size - 2) as? Screen.Folder)?.path == parent) { selected = emptySet(); back() } else open(Screen.Folder(parent))
     }
 
     fun refresh() {
@@ -124,11 +152,20 @@ class Vm(app: Application) : AndroidViewModel(app) {
                 val st = c.getSystemService(StorageStatsManager::class.java)
                 val list = mutableListOf(Vol("Internal storage", root, st.getTotalBytes(StorageManager.UUID_DEFAULT), st.getFreeBytes(StorageManager.UUID_DEFAULT)))
                 c.getSystemService(StorageManager::class.java).storageVolumes
-                    .filter { it.isRemovable && it.state == Environment.MEDIA_MOUNTED }
+                    .filter { !it.isPrimary && it.state.startsWith(Environment.MEDIA_MOUNTED) }
                     .forEach { sv -> sv.directory?.let { d -> runCatching {
                         val fs = android.os.StatFs(d.path)
                         list.add(Vol(sv.getDescription(c), d.path, fs.totalBytes, fs.availableBytes))
                     } } }
+                c.getExternalFilesDirs(null).filterNotNull().forEach { f ->
+                    runCatching {
+                        val path = f.path.substringBefore("/Android/")
+                        if (Environment.isExternalStorageRemovable(f) && list.none { it.path == path }) {
+                            val fs = android.os.StatFs(path)
+                            list.add(Vol("SD card", path, fs.totalBytes, fs.availableBytes))
+                        }
+                    }
+                }
                 list to list.associate { vol ->
                     vol.path to all.filter { it.path.startsWith(vol.path + "/") }.groupBy { it.cat }.mapValues { e -> e.value.sumOf { it.size } }
                 }
@@ -156,6 +193,8 @@ class Vm(app: Application) : AndroidViewModel(app) {
     fun restricted(p: String) = Regex("/storage/(emulated/\\d+|[^/]+)/Android/(data|obb)(/.*)?", RegexOption.IGNORE_CASE).matches(p)
 
     private fun guard(paths: Collection<String>) = paths.forEach {
+        require(it.startsWith("/storage/")) { "System folders are read-only" }
+        require(!Regex("/storage/[^/]+|/storage/emulated/\\d+").matches(it)) { "A whole storage volume can't be changed" }
         require(!restricted(it) && !it.endsWith("/Android", true)) { "Protected by Android: ${File(it).name}" }
     }
 

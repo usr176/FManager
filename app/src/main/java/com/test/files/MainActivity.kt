@@ -106,6 +106,7 @@ val Icons = mapOf(
     "Open" to "M5 4l14 8-14 8z", "Copy" to "M9 9h11v11H9zM5 15H4V4h11v1", "Cut" to "M5 4l14 14M19 4L5 18",
     "Rename" to "M4 20h4L19 9l-4-4L4 16z", "Share" to "M12 15V3M8 7l4-4 4 4M5 12v9h14v-9",
     "Compress" to "M3 4h18v5H3zM5 9v11h14V9M10 13h4", "Extract" to "M12 15V3M7 8l5-5 5 5M4 14v7h16v-7",
+    "home" to "M3 11l9-8 9 8M5 10v10h14V10",
     "Apps" to "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z",
     "settings" to "M4 7h10M18 7h2M4 17h2M10 17h10M14 4v6M8 14v6", "filter" to "M4 5h16l-6 7v6l-4 2v-8z",
     "Delete" to "M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14", "Properties" to "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M12 11v6M12 7h.01"
@@ -151,7 +152,7 @@ val Icons = mapOf(
         Badge(i)
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
             T(i.name)
-            T(if (i.dir) "Folder · ${day(i.time)}" else "${Formatter.formatShortFileSize(ctx, i.size)} · ${day(i.time)}", 11, Dim)
+            T(if (i.dir) (if (i.time == 0L) "Folder" else "Folder · ${day(i.time)}") else "${Formatter.formatShortFileSize(ctx, i.size)} · ${day(i.time)}", 11, Dim)
         }
         if (on) T("✓", 16, bold = true)
     }

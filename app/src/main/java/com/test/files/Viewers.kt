@@ -15,6 +15,8 @@ import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.*
+import androidx.compose.animation.core.*
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -226,20 +228,25 @@ fun loadApps(c: Context): List<AppInfo> {
 private fun perms(m: Int) = (8 downTo 0).joinToString("") { b -> (if (m and (1 shl b) != 0) "rwx"[(8 - b) % 3] else '-').toString() + if (b == 6 || b == 3) " " else "" } +
     " (" + Integer.toOctalString(m and 511) + ")"
 
-private fun details(paths: List<String>): List<Pair<String, String>> {
-    fun size(n: Long) = "%.2fKB (%dB)".format(n / 1024.0, n)
+private fun totals(c: Context, paths: List<String>, alive: () -> Boolean): List<Pair<String, String>> {
     var files = 0; var dirs = 0; var bytes = 0L; var disk = 0L
     paths.forEach { p -> File(p).walkTopDown().forEach { f ->
+        check(alive())
         if (f.isDirectory) dirs++ else { files++; bytes += f.length() }
         runCatching { disk += Os.stat(f.path).st_blocks * 512 }
     } }
-    val out = mutableListOf("Size" to size(bytes), "Size on disk" to size(disk))
-    if (paths.size > 1) return out + ("Contains" to "$files files, $dirs folders")
+    val out = mutableListOf("Size" to Formatter.formatFileSize(c, bytes), "Size on disk" to Formatter.formatFileSize(c, disk))
+    if (paths.size > 1 || File(paths[0]).isDirectory) out.add("Contains" to "$files files, ${if (paths.size > 1) dirs else dirs - 1} folders")
+    return out
+}
+
+private fun details(paths: List<String>): List<Pair<String, String>> {
+    if (paths.size > 1) return emptyList()
+    val out = mutableListOf<Pair<String, String>>()
     val f = File(paths[0])
     val a = Files.readAttributes(f.toPath(), BasicFileAttributes::class.java)
     val date = DateFormat.getDateTimeInstance()
-    out.add(0, "Type" to if (f.isDirectory) "Folder" else MimeTypeMap.getSingleton().getMimeTypeFromExtension(f.extension.lowercase()) ?: "Unknown")
-    if (f.isDirectory) out.add("Contains" to "$files files, ${dirs - 1} folders")
+    out.add("Type" to if (f.isDirectory) "Folder" else MimeTypeMap.getSingleton().getMimeTypeFromExtension(f.extension.lowercase()) ?: "Unknown")
     out.add("Full path" to f.path)
     out.add("Last modification" to date.format(Date(a.lastModifiedTime().toMillis())))
     out.add("Last access" to date.format(Date(a.lastAccessTime().toMillis())))
@@ -263,14 +270,18 @@ private fun details(paths: List<String>): List<Pair<String, String>> {
 
 @Composable fun Properties(paths: List<String>, close: () -> Unit) = Sheet(close) {
     val ctx = LocalContext.current
-    val rows by produceState<List<Pair<String, String>>?>(null) {
+    val info by produceState(emptyList<Pair<String, String>>()) {
         value = withContext(Dispatchers.IO) { runCatching { details(paths) }.getOrElse { listOf("Error" to (it.message ?: "Can't read")) } }
     }
+    val sizes by produceState<List<Pair<String, String>>?>(null) {
+        value = withContext(Dispatchers.IO) { runCatching { totals(ctx, paths) { isActive } }.getOrElse { listOf("Size" to "Unavailable") } }
+    }
+    val rows = sizes.orEmpty() + info
     val name = if (paths.size == 1) File(paths[0]).name else "${paths.size} items"
     T("File information", 20, bold = true)
     BasicText(name, style = TextStyle(color = Fg, fontSize = 16.sp, fontFamily = SF))
-    if (rows == null) T("Calculating…", color = Dim)
-    rows?.forEach { (k, v) ->
+    if (sizes == null) Row(verticalAlignment = Alignment.CenterVertically) { Spinner(); T("Calculating size…", 13, Dim, m = Modifier.padding(start = 10.dp)) }
+    rows.forEach { (k, v) ->
         Row {
             BasicText("$k:", Modifier.width(100.dp), TextStyle(color = Dim, fontSize = 13.sp, fontFamily = SF))
             BasicText(v, Modifier.weight(1f), TextStyle(color = Fg, fontSize = 13.sp, fontFamily = SF))
@@ -278,9 +289,14 @@ private fun details(paths: List<String>): List<Pair<String, String>> {
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Btn("Copy", false) {
-            val text = name + "\n" + rows.orEmpty().joinToString("\n") { "${it.first}: ${it.second}" }
+            val text = name + "\n" + rows.joinToString("\n") { "${it.first}: ${it.second}" }
             ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("info", text))
         }
         Btn("OK", onClick = close)
     }
+}
+
+@Composable fun Spinner() {
+    val angle by rememberInfiniteTransition(label = "spin").animateFloat(0f, 360f, infiniteRepeatable(tween(900, easing = LinearEasing)), label = "angle")
+    Canvas(Modifier.size(18.dp)) { drawArc(Orange, angle, 270f, false, style = Stroke(2.dp.toPx())) }
 }
