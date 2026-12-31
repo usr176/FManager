@@ -14,6 +14,9 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.compose.foundation.*
+import androidx.compose.foundation.interaction.*
+import androidx.compose.ui.geometry.Offset
+import androidx.core.view.WindowCompat
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.lazy.grid.*
@@ -52,6 +55,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         if (android.os.Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 1)
         setContent {
+            dark = when (vm.theme) { 1 -> false; 2 -> true; else -> isSystemInDarkTheme() }
+            SideEffect {
+                window.statusBarColor = Bg.toArgb(); window.navigationBarColor = Bg.toArgb()
+                WindowCompat.getInsetsController(window, window.decorView).apply { isAppearanceLightStatusBars = !dark; isAppearanceLightNavigationBars = !dark }
+            }
             Box(Modifier.fillMaxSize().background(Bg).systemBarsPadding()) {
                 if (vm.granted) Main(vm) else Box(Modifier.align(Alignment.Center)) {
                     Btn("Allow all files access") {
@@ -68,8 +76,17 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-val Bg = Color(0xFF09090B); val Card = Color(0xFF0F0F12); val Line = Color(0xFF27272A)
-val Fg = Color(0xFFFAFAFA); val Dim = Color(0xFFA1A1AA)
+var dark by mutableStateOf(true)
+val Bg get() = Color(if (dark) 0xFF09090B else 0xFFFFFFFF)
+val Card get() = Color(if (dark) 0xFF0F0F12 else 0xFFFAFAFA)
+val Line get() = Color(if (dark) 0xFF27272A else 0xFFE4E4E7)
+val Fg get() = Color(if (dark) 0xFFFAFAFA else 0xFF09090B)
+val Dim get() = Color(if (dark) 0xFFA1A1AA else 0xFF71717A)
+val Orange = Color(0xFFFF7A14)
+private val FolderIcon = ImageVector.Builder("folder", 24.dp, 24.dp, 24f, 24f).addPath(
+    PathParser().parsePathString("M2 6a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z").toNodes(),
+    fill = Brush.linearGradient(listOf(Color(0xFFFFAE1F), Color(0xFFFF6A00)), Offset.Zero, Offset(24f, 24f))
+).build()
 val SF = FontFamily(Font(R.font.sf))
 val Shape = RoundedCornerShape(12.dp)
 fun Modifier.card() = clip(Shape).background(Card).border(1.dp, Line, Shape)
@@ -89,6 +106,8 @@ val Icons = mapOf(
     "Open" to "M5 4l14 8-14 8z", "Copy" to "M9 9h11v11H9zM5 15H4V4h11v1", "Cut" to "M5 4l14 14M19 4L5 18",
     "Rename" to "M4 20h4L19 9l-4-4L4 16z", "Share" to "M12 15V3M8 7l4-4 4 4M5 12v9h14v-9",
     "Compress" to "M3 4h18v5H3zM5 9v11h14V9M10 13h4", "Extract" to "M12 15V3M7 8l5-5 5 5M4 14v7h16v-7",
+    "Apps" to "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z",
+    "settings" to "M4 7h10M18 7h2M4 17h2M10 17h10M14 4v6M8 14v6", "filter" to "M4 5h16l-6 7v6l-4 2v-8z",
     "Delete" to "M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14", "Properties" to "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M12 11v6M12 7h.01"
 ).mapValues { icon(it.value) }
 
@@ -96,7 +115,13 @@ val Icons = mapOf(
 @Composable fun T(s: String, size: Int = 14, color: Color = Fg, bold: Boolean = false, m: Modifier = Modifier) =
     BasicText(s, m, TextStyle(color = color, fontFamily = SF, fontSize = size.sp, fontWeight = if (bold) FontWeight.SemiBold else FontWeight.Normal), maxLines = 1, overflow = TextOverflow.Ellipsis)
 @Composable fun IconBtn(k: String, click: () -> Unit) = Box(Modifier.size(44.dp).clip(Shape).clickable(onClick = click), Alignment.Center) { Ic(k) }
-@Composable fun Btn(s: String, click: () -> Unit) = Box(Modifier.card().clickable(onClick = click).padding(16.dp, 12.dp)) { T(s) }
+@Composable fun Btn(s: String, primary: Boolean = true, onClick: () -> Unit) {
+    val src = remember { MutableInteractionSource() }
+    val down by src.collectIsPressedAsState()
+    val color = if (primary) { if (down) Color(0xFFC2540A) else Orange } else { if (down) Line else Card }
+    Box(Modifier.clip(Shape).background(color).border(1.dp, if (primary) color else Line, Shape)
+        .clickable(src, null, onClick = onClick).padding(16.dp, 12.dp)) { T(s, color = if (primary) Color.White else Fg, bold = primary) }
+}
 
 @Composable fun Badge(i: Item) {
     val color = when (i.ext) {
@@ -104,8 +129,8 @@ val Icons = mapOf(
         "xls", "xlsx", "csv" -> 0xFF16A34A; "zip", "rar", "7z" -> 0xFFA16207; "apk" -> 0xFF15803D
         else -> 0xFF52525B
     }
-    Box(Modifier.size(38.dp).clip(RoundedCornerShape(8.dp)).background(if (i.dir) Line else Color(color)), Alignment.Center) {
-        if (i.dir) Ic("All files") else T(i.ext.take(4).uppercase().ifEmpty { "FILE" }, 9, bold = true)
+    Box(Modifier.size(38.dp).clip(RoundedCornerShape(8.dp)).background(if (i.dir) Color.Transparent else Color(color)), Alignment.Center) {
+        if (i.dir) Image(FolderIcon, "Folder", Modifier.fillMaxSize()) else T(i.ext.take(4).uppercase().ifEmpty { "FILE" }, 9, Color.White, true)
         if (!i.dir && (i.cat == "Images" || i.cat == "Videos"))
             AsyncImage(File(i.path), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
     }
@@ -119,7 +144,7 @@ val Icons = mapOf(
             onLongClick = { vm.toggle(i.path) },
             onClick = {
                 if (vm.selected.isNotEmpty()) vm.toggle(i.path)
-                else if (i.dir) vm.open(Screen.Folder(i.path)) else view(ctx, i)
+                else if (i.dir) vm.open(Screen.Folder(i.path)) else vm.openFile(ctx, i)
             }).padding(14.dp, 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

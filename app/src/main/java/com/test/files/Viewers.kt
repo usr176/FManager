@@ -1,0 +1,286 @@
+package com.test.files
+
+import android.app.AppOpsManager
+import android.app.usage.StorageStatsManager
+import android.content.*
+import android.content.pm.ActivityInfo
+import android.content.pm.ApplicationInfo
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Process
+import android.provider.Settings
+import android.system.Os
+import android.text.format.Formatter
+import android.webkit.MimeTypeMap
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.runtime.*
+import androidx.compose.ui.*
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.*
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.*
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.graphics.drawable.toBitmap
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.media3.common.MediaItem
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
+import coil.compose.AsyncImage
+import kotlinx.coroutines.*
+import org.json.JSONTokener
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.file.Files
+import java.nio.file.attribute.BasicFileAttributes
+import java.security.MessageDigest
+import java.text.DateFormat
+import java.util.Date
+
+@Composable fun Viewer(vm: Vm, s: Screen.Open) = when (vm.kind(s.path)) {
+    "image" -> ImageViewer(s.path)
+    "video" -> VideoViewer(s.path)
+    else -> Editor(vm, s.path)
+}
+
+@Composable fun ImageViewer(path: String) {
+    var scale by remember { mutableStateOf(1f) }
+    var off by remember { mutableStateOf(Offset.Zero) }
+    Box(Modifier.fillMaxSize().clipToBounds().background(Color.Black)
+        .pointerInput(path) { detectTapGestures(onDoubleTap = { scale = if (scale > 1f) 1f else 2.5f; off = Offset.Zero }) }
+        .pointerInput(path) {
+            detectTransformGestures { _, pan, zoom, _ ->
+                scale = (scale * zoom).coerceIn(1f, 8f)
+                val x = size.width * (scale - 1) / 2; val y = size.height * (scale - 1) / 2
+                off = Offset((off.x + pan.x).coerceIn(-x, x), (off.y + pan.y).coerceIn(-y, y))
+            }
+        }) {
+        AsyncImage(File(path), null, Modifier.fillMaxSize().graphicsLayer(scaleX = scale, scaleY = scale, translationX = off.x, translationY = off.y))
+    }
+}
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@Composable fun VideoViewer(path: String) {
+    val activity = LocalContext.current as ComponentActivity
+    val player = remember { ExoPlayer.Builder(activity).build().apply { setMediaItem(MediaItem.fromUri(Uri.fromFile(File(path)))); prepare(); playWhenReady = true } }
+    DisposableEffect(Unit) {
+        val watch = object : DefaultLifecycleObserver { override fun onStop(owner: LifecycleOwner) = player.pause() }
+        activity.lifecycle.addObserver(watch)
+        onDispose {
+            activity.lifecycle.removeObserver(watch); player.release()
+            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+    AndroidView({ c ->
+        PlayerView(c).apply {
+            this.player = player; keepScreenOn = true
+            var wide = false
+            setFullscreenButtonClickListener {
+                wide = !wide
+                activity.requestedOrientation = if (wide) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+        }
+    }, Modifier.fillMaxSize().background(Color.Black))
+}
+
+fun pretty(s: String): String {
+    val out = StringBuilder(); var depth = 0; var str = false; var esc = false
+    fun line() { out.append('\n'); repeat(depth) { out.append("  ") } }
+    for (c in s) {
+        if (str) { out.append(c); if (esc) esc = false else if (c == '\\') esc = true else if (c == '"') str = false; continue }
+        when (c) {
+            '"' -> { str = true; out.append(c) }
+            '{', '[' -> { out.append(c); depth++; line() }
+            '}', ']' -> { depth = (depth - 1).coerceAtLeast(0); line(); out.append(c) }
+            ',' -> { out.append(c); line() }
+            ':' -> out.append(": ")
+            else -> if (!c.isWhitespace()) out.append(c)
+        }
+    }
+    return out.toString()
+}
+
+@Composable fun Editor(vm: Vm, path: String) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var text by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf("") }
+    fun toast(s: String) = Toast.makeText(ctx, s, Toast.LENGTH_SHORT).show()
+    LaunchedEffect(path) {
+        withContext(Dispatchers.IO) {
+            runCatching {
+                require(File(path).length() <= 512 * 1024) { "File is over 512 KB, too large to edit here" }
+                val b = File(path).readBytes()
+                require(0.toByte() !in b) { "This looks like a binary file" }
+                Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(b)).toString()
+            }
+        }.onSuccess { text = it }.onFailure { error = it.message ?: "Not UTF-8 text" }
+    }
+    val value = text
+    if (value == null) { T(error.ifEmpty { "Loading…" }, color = Dim, m = Modifier.padding(16.dp)); return }
+    val code = vm.ext(path) !in listOf("txt", "md", "log")
+    Column(Modifier.fillMaxSize().imePadding()) {
+        Row(Modifier.padding(horizontal = 14.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Btn("Save") {
+                val snapshot = value
+                scope.launch {
+                    val r = withContext(Dispatchers.IO) { runCatching {
+                        require(!vm.restricted(path)) { "Protected folder" }
+                        val tmp = File.createTempFile(".fm", ".tmp", File(path).parentFile)
+                        try { tmp.writeText(snapshot); check(tmp.renameTo(File(path))) { "Save failed" } } finally { tmp.delete() }
+                    } }
+                    if (r.isSuccess) { vm.dirty = text != snapshot; toast("Saved") } else toast(r.exceptionOrNull()?.message ?: "Save failed")
+                }
+            }
+            if (vm.ext(path) == "json") Btn("Pretty Print", false) {
+                runCatching { JSONTokener(value).let { t -> t.nextValue(); require(t.nextClean() == 0.toChar()) } }
+                    .onSuccess { text = pretty(value); vm.dirty = true }.onFailure { toast("Invalid JSON") }
+            }
+        }
+        BasicTextField(value, { if (it != text) vm.dirty = true; text = it },
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).then(if (code) Modifier.horizontalScroll(rememberScrollState()) else Modifier).padding(14.dp),
+            textStyle = TextStyle(color = Fg, fontSize = 13.sp, fontFamily = if (code) FontFamily.Monospace else SF), cursorBrush = SolidColor(Orange))
+    }
+}
+
+data class AppInfo(val pkg: String, val name: String, val size: Long, val icon: ImageBitmap)
+
+fun usageAllowed(c: Context) = c.getSystemService(AppOpsManager::class.java)
+    .unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), c.packageName) == AppOpsManager.MODE_ALLOWED
+
+fun loadApps(c: Context): List<AppInfo> {
+    val pm = c.packageManager
+    val stats = c.getSystemService(StorageStatsManager::class.java)
+    val full = usageAllowed(c)
+    return pm.getInstalledApplications(0)
+        .filter { it.flags and ApplicationInfo.FLAG_SYSTEM == 0 || pm.getLaunchIntentForPackage(it.packageName) != null }
+        .map { a ->
+            val apk = (listOf(a.sourceDir) + a.splitSourceDirs.orEmpty()).sumOf { File(it).length() }
+            val size = if (full) runCatching {
+                stats.queryStatsForPackage(a.storageUuid, a.packageName, Process.myUserHandle()).let { it.appBytes + it.dataBytes }
+            }.getOrDefault(apk) else apk
+            AppInfo(a.packageName, a.loadLabel(pm).toString(), size, a.loadIcon(pm).toBitmap(96, 96).asImageBitmap())
+        }.sortedByDescending { it.size }
+}
+
+@Composable fun Apps(vm: Vm) {
+    val ctx = LocalContext.current
+    val list by produceState<List<AppInfo>?>(null, vm.tick) { value = withContext(Dispatchers.IO) { loadApps(ctx) } }
+    LazyColumn(Modifier.fillMaxSize()) {
+        if (!usageAllowed(ctx)) item {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                T("Showing APK size only", 13, Dim)
+                Btn("Allow usage access") { ctx.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
+            }
+        }
+        if (list == null) item { T("Loading apps…", color = Dim, m = Modifier.padding(16.dp)) }
+        items(list.orEmpty(), key = { it.pkg }) { a ->
+            Row(Modifier.fillMaxWidth().clickable {
+                ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${a.pkg}")))
+            }.padding(14.dp, 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Image(a.icon, null, Modifier.size(38.dp))
+                T(a.name, m = Modifier.weight(1f).padding(horizontal = 12.dp))
+                T(Formatter.formatShortFileSize(ctx, a.size), 12, Dim)
+            }
+        }
+    }
+}
+
+@Composable fun Breakdown(vm: Vm, s: Screen.Breakdown) {
+    val ctx = LocalContext.current
+    val v = vm.vols.find { it.path == s.path }
+    if (v == null) { T("Storage was removed", color = Dim, m = Modifier.padding(16.dp)); return }
+    val internal = v.path == vm.root
+    val apps by produceState(0L, vm.tick) {
+        if (internal && usageAllowed(ctx)) value = withContext(Dispatchers.IO) { loadApps(ctx).sumOf { it.size } }
+    }
+    val sums = vm.usage[v.path].orEmpty()
+    val used = v.total - v.free
+    var rows = Cats.map { it to (sums[it] ?: 0L) }
+    if (apps > 0) rows = rows + ("Apps" to apps)
+    rows = rows + ("System & other" to (used - rows.sumOf { it.second }).coerceAtLeast(0))
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(14.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        UsageBar(v.total, rows.map { it.second })
+        rows.forEachIndexed { n, (name, size) ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(10.dp).background(Shades[n % Shades.size]))
+                T(name, m = Modifier.weight(1f).padding(start = 10.dp)); T(Formatter.formatShortFileSize(ctx, size), 12, Dim)
+            }
+        }
+        if (internal && !usageAllowed(ctx)) Btn("Allow usage access for app sizes", false) { ctx.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
+        Btn("Browse files") { vm.open(Screen.Folder(v.path)) }
+    }
+}
+
+private fun perms(m: Int) = (8 downTo 0).joinToString("") { b -> (if (m and (1 shl b) != 0) "rwx"[(8 - b) % 3] else '-').toString() + if (b == 6 || b == 3) " " else "" } +
+    " (" + Integer.toOctalString(m and 511) + ")"
+
+private fun details(paths: List<String>): List<Pair<String, String>> {
+    fun size(n: Long) = "%.2fKB (%dB)".format(n / 1024.0, n)
+    var files = 0; var dirs = 0; var bytes = 0L; var disk = 0L
+    paths.forEach { p -> File(p).walkTopDown().forEach { f ->
+        if (f.isDirectory) dirs++ else { files++; bytes += f.length() }
+        runCatching { disk += Os.stat(f.path).st_blocks * 512 }
+    } }
+    val out = mutableListOf("Size" to size(bytes), "Size on disk" to size(disk))
+    if (paths.size > 1) return out + ("Contains" to "$files files, $dirs folders")
+    val f = File(paths[0])
+    val a = Files.readAttributes(f.toPath(), BasicFileAttributes::class.java)
+    val date = DateFormat.getDateTimeInstance()
+    out.add(0, "Type" to if (f.isDirectory) "Folder" else MimeTypeMap.getSingleton().getMimeTypeFromExtension(f.extension.lowercase()) ?: "Unknown")
+    if (f.isDirectory) out.add("Contains" to "$files files, ${dirs - 1} folders")
+    out.add("Full path" to f.path)
+    out.add("Last modification" to date.format(Date(a.lastModifiedTime().toMillis())))
+    out.add("Last access" to date.format(Date(a.lastAccessTime().toMillis())))
+    out.add("Created" to "Unavailable")
+    out.add("Permissions" to perms(Os.stat(f.path).st_mode))
+    runCatching {
+        val mount = File("/proc/mounts").readLines().map { it.split(" ") }
+            .filter { f.path.startsWith(it[1] + "/") }.maxByOrNull { it[1].length }!!
+        out.add("FS path" to mount[1]); out.add("FS type" to mount[2])
+    }
+    if (f.isFile) {
+        val md = MessageDigest.getInstance("MD5")
+        f.inputStream().use { i -> val buf = ByteArray(1 shl 16); while (true) { val n = i.read(buf); if (n < 0) break; md.update(buf, 0, n) } }
+        out.add("MD5" to md.digest().joinToString("") { "%02x".format(it) })
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(f.path, o)
+        if (o.outWidth > 0) out.add("Resolution" to "${o.outWidth}x${o.outHeight}")
+    }
+    return out
+}
+
+@Composable fun Properties(paths: List<String>, close: () -> Unit) = Sheet(close) {
+    val ctx = LocalContext.current
+    val rows by produceState<List<Pair<String, String>>?>(null) {
+        value = withContext(Dispatchers.IO) { runCatching { details(paths) }.getOrElse { listOf("Error" to (it.message ?: "Can't read")) } }
+    }
+    val name = if (paths.size == 1) File(paths[0]).name else "${paths.size} items"
+    T("File information", 20, bold = true)
+    BasicText(name, style = TextStyle(color = Fg, fontSize = 16.sp, fontFamily = SF))
+    if (rows == null) T("Calculating…", color = Dim)
+    rows?.forEach { (k, v) ->
+        Row {
+            BasicText("$k:", Modifier.width(100.dp), TextStyle(color = Dim, fontSize = 13.sp, fontFamily = SF))
+            BasicText(v, Modifier.weight(1f), TextStyle(color = Fg, fontSize = 13.sp, fontFamily = SF))
+        }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Btn("Copy", false) {
+            val text = name + "\n" + rows.orEmpty().joinToString("\n") { "${it.first}: ${it.second}" }
+            ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("info", text))
+        }
+        Btn("OK", onClick = close)
+    }
+}

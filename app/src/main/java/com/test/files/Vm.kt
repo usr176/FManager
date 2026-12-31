@@ -17,6 +17,7 @@ import java.nio.file.attribute.BasicFileAttributes
 import java.text.SimpleDateFormat
 import java.util.*
 
+data class Vol(val name: String, val path: String, val total: Long, val free: Long)
 data class Item(val path: String, val dir: Boolean, val size: Long, val time: Long) {
     val name get() = path.substringAfterLast('/')
     val ext get() = name.substringAfterLast('.', "").lowercase()
@@ -24,7 +25,8 @@ data class Item(val path: String, val dir: Boolean, val size: Long, val time: Lo
         "jpg", "jpeg", "png", "webp", "gif", "heic" -> "Images"
         "mp4", "mkv", "webm", "3gp", "mov" -> "Videos"
         "mp3", "m4a", "wav", "ogg", "flac", "opus" -> "Audio"
-        "pdf", "doc", "docx", "ppt", "pptx", "xls", "xlsx", "txt", "csv" -> "Docs"
+        "pdf", "doc", "docx", "ppt", "pptx", "xls", "xlsx", "txt", "csv", "md", "log" -> "Docs"
+        "kt", "kts", "java", "py", "js", "ts", "c", "cpp", "h", "cs", "html", "css", "xml", "json", "sql", "sh", "yml", "gradle", "properties" -> "Code"
         "apk" -> "APKs"
         "zip", "rar", "7z", "tar", "gz" -> "Archives"
         else -> "Other"
@@ -34,6 +36,9 @@ sealed interface Screen {
     data object Home : Screen
     data class Folder(val path: String) : Screen
     data class Category(val name: String) : Screen
+    data class Breakdown(val path: String, val name: String) : Screen
+    data object Apps : Screen
+    data class Open(val path: String) : Screen
 }
 
 fun day(t: Long): String = SimpleDateFormat("d MMM yyyy", Locale.getDefault()).format(Date(t))
@@ -45,7 +50,29 @@ class Vm(app: Application) : AndroidViewModel(app) {
     var index by mutableStateOf(emptyList<Item>())
     var byCat by mutableStateOf(emptyMap<String, List<Item>>())
     var recent by mutableStateOf(emptyMap<String, List<Item>>())
-    var space by mutableStateOf(0L to 0L)
+    var vols by mutableStateOf(emptyList<Vol>())
+    var usage by mutableStateOf(emptyMap<String, Map<String, Long>>())
+    var query by mutableStateOf<String?>(null)
+    var type by mutableStateOf("All")
+    var sort by mutableStateOf("Default")
+    var tick by mutableStateOf(0)
+    var dirty = false
+    var askDiscard by mutableStateOf(false)
+    private val prefs = app.getSharedPreferences("settings", 0)
+    var theme by mutableStateOf(prefs.getInt("theme", 0)); private set
+    fun saveTheme(t: Int) { theme = t; prefs.edit().putInt("theme", t).apply() }
+
+    fun ext(p: String) = p.substringAfterLast('/').substringAfterLast('.', "").lowercase()
+    fun kind(p: String): String? {
+        val i = Item(p, false, 0, 0)
+        return when {
+            i.cat == "Images" -> "image"
+            i.cat == "Videos" -> "video"
+            i.cat == "Code" || i.ext in listOf("txt", "md", "log", "csv") -> "text"
+            else -> null
+        }
+    }
+    fun openFile(c: android.content.Context, i: Item) { if (kind(i.path) != null) open(Screen.Open(i.path)) else view(c, i) }
     val folders = mutableStateMapOf<String, List<Item>>()
     val scroll = HashMap<String, LazyListState>()
     var selected by mutableStateOf(emptySet<String>())
@@ -54,8 +81,13 @@ class Vm(app: Application) : AndroidViewModel(app) {
     val warnings = mutableStateMapOf<String, String>()
     private var indexJob: Job? = null
 
-    fun open(s: Screen) { selected = emptySet(); stack.add(s); if (s is Screen.Folder) load(s.path) }
-    fun back() { if (selected.isNotEmpty()) selected = emptySet() else if (stack.size > 1) stack.removeAt(stack.lastIndex) }
+    fun open(s: Screen) { selected = emptySet(); query = null; type = "All"; stack.add(s); if (s is Screen.Folder) load(s.path) }
+    fun back() {
+        if (selected.isNotEmpty()) selected = emptySet()
+        else if (query != null && (stack.last() as? Screen.Category)?.name != "Search") query = null
+        else if (dirty) askDiscard = true
+        else if (stack.size > 1) { stack.removeAt(stack.lastIndex); query = null; type = "All" }
+    }
     fun toggle(p: String) { selected = if (p in selected) selected - p else selected + p }
 
     fun load(path: String) = viewModelScope.launch {
@@ -87,10 +119,21 @@ class Vm(app: Application) : AndroidViewModel(app) {
                 all.groupBy { it.cat } to all.take(100).groupBy { "${day(it.time)} · ${it.cat}" }
             }
             index = all; byCat = grouped.first; recent = grouped.second
-            val stats = getApplication<Application>().getSystemService(StorageStatsManager::class.java)
-            space = withContext(Dispatchers.IO) {
-                stats.getTotalBytes(StorageManager.UUID_DEFAULT) to stats.getFreeBytes(StorageManager.UUID_DEFAULT)
+            val (volumes, sums) = withContext(Dispatchers.IO) {
+                val c = getApplication<Application>()
+                val st = c.getSystemService(StorageStatsManager::class.java)
+                val list = mutableListOf(Vol("Internal storage", root, st.getTotalBytes(StorageManager.UUID_DEFAULT), st.getFreeBytes(StorageManager.UUID_DEFAULT)))
+                c.getSystemService(StorageManager::class.java).storageVolumes
+                    .filter { it.isRemovable && it.state == Environment.MEDIA_MOUNTED }
+                    .forEach { sv -> sv.directory?.let { d -> runCatching {
+                        val fs = android.os.StatFs(d.path)
+                        list.add(Vol(sv.getDescription(c), d.path, fs.totalBytes, fs.availableBytes))
+                    } } }
+                list to list.associate { vol ->
+                    vol.path to all.filter { it.path.startsWith(vol.path + "/") }.groupBy { it.cat }.mapValues { e -> e.value.sumOf { it.size } }
+                }
             }
+            vols = volumes; usage = sums; tick++
         }
     }
 
@@ -110,11 +153,10 @@ class Vm(app: Application) : AndroidViewModel(app) {
         return out
     }
 
-    fun restricted(p: String) = listOf("$root/Android/data", "$root/Android/obb")
-        .any { p.equals(it, true) || p.startsWith("$it/", true) }
+    fun restricted(p: String) = Regex("/storage/(emulated/\\d+|[^/]+)/Android/(data|obb)(/.*)?", RegexOption.IGNORE_CASE).matches(p)
 
     private fun guard(paths: Collection<String>) = paths.forEach {
-        require(!restricted(it) && !it.equals("$root/Android", true)) { "Protected by Android: ${File(it).name}" }
+        require(!restricted(it) && !it.endsWith("/Android", true)) { "Protected by Android: ${File(it).name}" }
     }
 
     private fun run(label: String, block: () -> Unit) =
