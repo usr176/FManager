@@ -11,6 +11,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -28,8 +29,8 @@ val Shades = listOf(0xFFFF5A00, 0xFFFF7A14, 0xFFFF9326, 0xFFFFA940, 0xFFFFBE66, 
 val Cats = listOf("Images", "Videos", "Audio", "Docs", "APKs", "Archives", "Other")
 val Teals = listOf(0xFF0F766E, 0xFF0D9488, 0xFF14B8A6, 0xFF2DD4BF, 0xFF5EEAD4, 0xFF99F6E4, 0xFF115E59).map { Color(it) }
 
-fun List<Item>.arrange(q: String, type: String, sort: String): List<Item> {
-    val l = filter { it.name.contains(q, true) && (type == "All" || (type == "Folders" && it.dir) || (!it.dir && it.cat == type)) }
+fun List<Item>.arrange(q: String, type: String, sort: String, hidden: Boolean = true): List<Item> {
+    val l = filter { (hidden || !(it.name.startsWith(".") || it.name == "LOST.DIR" || (it.name == "Android" && it.path.startsWith("/storage/")))) && it.name.contains(q, true) && (type == "All" || (type == "Folders" && it.dir) || (!it.dir && it.cat == type)) }
     val name = compareBy<Item, String>(String.CASE_INSENSITIVE_ORDER) { it.name }
     return when (sort) {
         "Name A–Z" -> l.sortedWith(name)
@@ -98,13 +99,18 @@ fun List<Item>.arrange(q: String, type: String, sort: String): List<Item> {
             is Screen.Folder -> key(screen.path) {
                 val warning = vm.warnings[screen.path]
                 val raw = vm.folders[screen.path]
-                val list by produceState(emptyList<Item>(), raw, q, vm.type, vm.sort) {
-                    value = withContext(Dispatchers.Default) { raw.orEmpty().arrange(q ?: "", vm.type, vm.sort) }
+                val list by produceState(emptyList<Item>(), raw, q, vm.type, vm.sort, vm.showHidden) {
+                    value = withContext(Dispatchers.Default) { raw.orEmpty().arrange(q ?: "", vm.type, vm.sort, vm.showHidden) }
                 }
                 if (warning != null) Column(Modifier.padding(14.dp).fillMaxWidth().card().padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     T("⚠ Restricted folder", 16, Orange, true)
                     BasicText(warning, style = TextStyle(color = Dim, fontSize = 13.sp, fontFamily = SF))
-                } else LazyColumn(Modifier.fillMaxSize(), state = vm.scroll.getOrPut(screen.path) { LazyListState() }) {
+                } else LazyColumn(Modifier.fillMaxSize(), state = vm.scroll.getOrPut(screen.path) { LazyListState() }.also { state ->
+                    LaunchedEffect(list, vm.highlight) {
+                        val at = list.indexOfFirst { it.path == vm.highlight }
+                        if (at >= 0) { state.scrollToItem(at); kotlinx.coroutines.delay(2000); vm.highlight = null }
+                    }
+                }) {
                     if (raw != null && raw.isEmpty()) item { T("Empty folder", color = Dim, m = Modifier.padding(16.dp)) }
                     items(list, key = { it.path }) { FileRow(vm, it) }
                 }
@@ -142,11 +148,15 @@ fun List<Item>.arrange(q: String, type: String, sort: String): List<Item> {
     }
     if (panel == "filter") Sheet({ panel = "" }) {
         T("Type", 12, Dim, true)
-        FlowRow { (listOf("All", "Folders") + Cats).forEach { s ->
-            Box(Modifier.clickable { vm.type = s }.padding(10.dp)) { T(s, color = if (vm.type == s) Orange else Fg, bold = vm.type == s) }
-        } }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            (listOf("All", "Folders") + Cats).forEach { s -> Chip(s, vm.type == s) { vm.type = s } }
+        }
         T("Sort", 12, Dim, true)
-        listOf("Default", "Name A–Z", "Name Z–A", "Size ascending", "Size descending").forEach { s -> Option(s, vm.sort == s) { vm.sort = s } }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("Default", "Name A–Z", "Name Z–A", "Size ascending", "Size descending").forEach { s -> Chip(s, vm.sort == s) { vm.sort = s } }
+        }
+        T("Visibility", 12, Dim, true)
+        Chip("Show hidden & system files", vm.showHidden) { vm.toggleHidden() }
         Btn("Done") { panel = "" }
     }
     if (menu) Sheet({ menu = false }) {
@@ -254,7 +264,7 @@ fun List<Item>.arrange(q: String, type: String, sort: String): List<Item> {
                 cards.forEach { StorageCard(vm, it, "SD Card", Teal, Teals) }
                 if (cards.isEmpty()) Column(Modifier.fillMaxWidth().card().padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) { Ic("sd", Teal); T("SD Card", 14, Teal, true, Modifier.padding(start = 8.dp)) }
-                    BasicText("No card found. A card set up as internal storage is merged by Android and can't be shown on its own.", style = TextStyle(color = Dim, fontSize = 13.sp, fontFamily = SF))
+                    T("No card found", 13, Dim)
                     val sm = ctx.getSystemService(android.os.storage.StorageManager::class.java)
                     BasicText("Android reports: " + sm.storageVolumes.joinToString { "${it.getDescription(ctx)} (${it.state}, ${if (it.isRemovable) "removable" else "built-in"})" },
                         style = TextStyle(color = Dim, fontSize = 11.sp, fontFamily = SF))
@@ -265,7 +275,7 @@ fun List<Item>.arrange(q: String, type: String, sort: String): List<Item> {
         }
         vm.recent.forEach { (header, list) ->
             item(key = header) { T(header, 12, Dim, true, Modifier.padding(14.dp, 12.dp)) }
-            items(list, key = { it.path }) { FileRow(vm, it, date = false) }
+            items(list, key = { it.path }) { FileRow(vm, it, date = false) { vm.reveal(it.path) } }
         }
     }
 }
@@ -299,3 +309,8 @@ fun List<Item>.arrange(q: String, type: String, sort: String): List<Item> {
         }
     }
 }
+
+@Composable fun Chip(s: String, on: Boolean, click: () -> Unit) = Box(
+    Modifier.ring().clip(Shape).background(if (on) Orange else Card).border(1.dp, if (on) Orange else Line, Shape)
+        .clickable(onClick = click).padding(14.dp, 10.dp)
+) { T(s, 13, if (on) Color(0xFF09090B) else Fg, on) }

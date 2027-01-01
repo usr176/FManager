@@ -14,6 +14,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.compose.foundation.*
+import androidx.compose.animation.core.*
 import androidx.compose.foundation.interaction.*
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.focus.onFocusChanged
@@ -116,6 +117,7 @@ val Icons = mapOf(
     "home" to "M3 11l9-8 9 8M5 10v10h14V10",
     "Apps" to "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z",
     "settings" to "M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6M10 3h4l.5 3 2.6 1.5 2.800-1.1 2 3.500-2.300 2v2.2l2.300 2-2 3.500-2.800-1.1-2.600 1.5-.5 3h-4l-.5-3-2.600-1.5-2.800 1.1-2-3.500 2.300-2v-2.2l-2.300-2 2-3.500 2.800 1.1L9.500 6z",
+    "bug" to "M8 9h8v7a4 4 0 0 1-8 0zM9 9a3 3 0 0 1 6 0M4 8l4 3M20 8l-4 3M3 14h5M16 14h5M5 20l4-3M19 20l-4-3", "link" to "M14 4h6v6M20 4l-9 9M18 14v6H4V6h6", "down" to "M6 9l6 6 6-6",
     "drive" to "M3 13h18v7H3zM3 13l3-9h12l3 9M7 16.500h.01", "sd" to "M9 2h10v20H5V6zM10 5v4M13 5v4M16 5v4", "Open location" to "M3 5h6l2 3h10v11H3zM10 13h6M13 10l3 3-3 3",
     "filter" to "M4 5h16l-6 7v6l-4 2v-8z",
     "Delete" to "M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14", "Properties" to "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M12 11v6M12 7h.01"
@@ -133,11 +135,11 @@ val Icons = mapOf(
         .clickable(src, null, onClick = onClick).padding(16.dp, 12.dp)) { T(s, color = if (primary) Color(0xFF09090B) else Fg, bold = primary) }
 }
 
-private val Page by lazy { icon("M6 2h8l5 5v15H6zM14 2v6h5") }
+private val Page by lazy { icon("M3 2h13l5 5v15H3zM16 2v5h5") }
 
 @Composable fun Badge(i: Item) {
     val color = Color(when (i.ext) {
-        "pdf" -> 0xFFDC2626; "doc", "docx" -> 0xFF2563EB; "ppt", "pptx" -> 0xFFC2410C
+        "pdf" -> 0xFFB91C1C; "doc", "docx" -> 0xFF2563EB; "ppt", "pptx" -> 0xFFFB923C
         "xls", "xlsx", "csv" -> 0xFF15803D; "zip", "rar", "7z" -> 0xFF92400E; "apk" -> 0xFF047857
         "mp3", "m4a", "wav", "ogg", "flac" -> 0xFF0E7490
         else -> 0xFF52525B
@@ -147,21 +149,29 @@ private val Page by lazy { icon("M6 2h8l5 5v15H6zM14 2v6h5") }
         else {
             Image(Page, null, Modifier.fillMaxSize(), colorFilter = ColorFilter.tint(color))
             Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp).background(color, RoundedCornerShape(3.dp)).padding(horizontal = 3.dp)) {
-                T(i.ext.take(4).uppercase().ifEmpty { "FILE" }, 8, Color.White, true)
+                T(i.ext.take(4).uppercase().ifEmpty { "FILE" }, 8, if (i.ext == "ppt" || i.ext == "pptx") Color(0xFF09090B) else Color.White, true)
             }
             if (i.cat == "Images" || i.cat == "Videos") AsyncImage(File(i.path), null, Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp)), contentScale = ContentScale.Crop)
+            if (i.ext == "apk") apkInfo(i)?.icon?.let { Image(it, null, Modifier.fillMaxSize().background(Bg)) }
         }
     }
 }
 
-@Composable fun FileRow(vm: Vm, i: Item, date: Boolean = true) {
+@Composable fun FileRow(vm: Vm, i: Item, date: Boolean = true, jump: (() -> Unit)? = null) {
     val ctx = LocalContext.current
     val on = i.path in vm.selected
+    var back = if (on) Line else Bg
+    if (vm.highlight == i.path) {
+        val a by rememberInfiniteTransition(label = "flash").animateFloat(0.08f, 0.4f, infiniteRepeatable(tween(350), RepeatMode.Reverse), label = "a")
+        back = Orange.copy(alpha = a)
+    }
+    val installed = !i.dir && i.ext == "apk" && apkInfo(i)?.installed == true
     Row(
-        Modifier.fillMaxWidth().background(if (on) Line else Bg).combinedClickable(
-            onLongClick = { vm.toggle(i.path) },
+        Modifier.fillMaxWidth().background(back).combinedClickable(
+            onLongClick = if (jump == null) ({ vm.toggle(i.path) }) else null,
             onClick = {
-                if (vm.selected.isNotEmpty()) vm.toggle(i.path)
+                if (jump != null) jump()
+                else if (vm.selected.isNotEmpty()) vm.toggle(i.path)
                 else if (i.dir) vm.open(Screen.Folder(i.path)) else vm.openFile(ctx, i)
             }).padding(14.dp, 8.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -170,6 +180,7 @@ private val Page by lazy { icon("M6 2h8l5 5v15H6zM14 2v6h5") }
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
             T(i.name)
             T(if (i.dir) (if (i.time == 0L) "Folder" else "Folder · ${day(i.time)}") else Formatter.formatShortFileSize(ctx, i.size) + if (date) " · ${day(i.time)}" else "", 11, Dim)
+            if (installed) T("Installed", 10, Accent, true, Modifier.padding(top = 3.dp).border(1.dp, Accent, RoundedCornerShape(50)).padding(8.dp, 1.dp))
         }
         if (on) T("✓", 16, bold = true)
     }

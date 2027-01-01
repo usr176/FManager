@@ -51,7 +51,7 @@ class Vm(app: Application) : AndroidViewModel(app) {
     var index by mutableStateOf(emptyList<Item>())
     var byCat by mutableStateOf(emptyMap<String, List<Item>>())
     var recent by mutableStateOf(emptyMap<String, List<Item>>())
-    var vols by mutableStateOf(emptyList<Vol>())
+    var vols by mutableStateOf(listOf(Vol("Internal storage", root, 0L, 0L)))
     var usage by mutableStateOf(emptyMap<String, Map<String, Long>>())
     var query by mutableStateOf<String?>(null)
     var type by mutableStateOf("All")
@@ -61,6 +61,8 @@ class Vm(app: Application) : AndroidViewModel(app) {
     var askDiscard by mutableStateOf(false)
     private val prefs = app.getSharedPreferences("settings", 0)
     var theme by mutableStateOf(prefs.getInt("theme", 0)); private set
+    var showHidden by mutableStateOf(prefs.getBoolean("hidden", false)); private set
+    fun toggleHidden() { showHidden = !showHidden; prefs.edit().putBoolean("hidden", showHidden).apply(); refresh() }
     fun saveTheme(t: Int) { theme = t; prefs.edit().putInt("theme", t).apply() }
 
     fun ext(p: String) = p.substringAfterLast('/').substringAfterLast('.', "").lowercase()
@@ -140,23 +142,33 @@ class Vm(app: Application) : AndroidViewModel(app) {
         return known.filter { File(path, it).exists() }.ifEmpty { null }
     }
 
-    private var saved = emptyList<Screen>()
     fun tab(explorer: Boolean) {
         if (!explorer && locked) return
         val inside = stack.getOrNull(1) == Screen.Explorer
-        if (explorer && inside) { while (stack.size > 2) stack.removeAt(stack.lastIndex) }
-        else {
-            if (inside) saved = stack.drop(2)
-            while (stack.size > 1) stack.removeAt(stack.lastIndex)
-            if (explorer) { stack.add(Screen.Explorer); stack.addAll(saved); (stack.last() as? Screen.Folder)?.let { load(it.path) } }
-        }
-        selected = emptySet(); query = null; type = "All"
+        while (stack.size > 1) stack.removeAt(stack.lastIndex)
+        selected = emptySet(); query = null; type = "All"; highlight = null
+        if (explorer) { stack.add(Screen.Explorer); if (!inside) open(Screen.Folder(root)) }
     }
+    var highlight by mutableStateOf<String?>(null)
+    fun reveal(path: String) { locate(File(path).parent ?: root); highlight = path }
+
+    private var pending: Job? = null
+    private val observer = object : android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) {
+            pending?.cancel(); pending = viewModelScope.launch { delay(600); if (granted) refresh() }
+        }
+    }
+    init { app.contentResolver.registerContentObserver(MediaStore.Files.getContentUri("external"), true, observer) }
+    override fun onCleared() { getApplication<Application>().contentResolver.unregisterContentObserver(observer) }
 
     fun refresh() {
         (stack.last() as? Screen.Folder)?.let { load(it.path) }
         indexJob?.cancel()
         indexJob = viewModelScope.launch {
+            val sm = getApplication<Application>().getSystemService(StorageStatsManager::class.java)
+            vols = listOf(withContext(Dispatchers.IO) {
+                Vol("Internal storage", root, sm.getTotalBytes(StorageManager.UUID_DEFAULT), sm.getFreeBytes(StorageManager.UUID_DEFAULT))
+            }) + vols.drop(1)
             val all = withContext(Dispatchers.IO) { query() }
             val grouped = withContext(Dispatchers.Default) {
                 all.groupBy { it.cat } to all.take(100).groupBy { "${day(it.time)} · ${it.cat}" }
@@ -208,6 +220,7 @@ class Vm(app: Application) : AndroidViewModel(app) {
         )?.use { c ->
             while (c.moveToNext()) {
                 val p = c.getString(0) ?: continue
+                if ((!showHidden && "/." in p) || !File(p).exists()) continue
                 out.add(Item(p, false, c.getLong(1), c.getLong(2) * 1000))
             }
         }
@@ -222,8 +235,25 @@ class Vm(app: Application) : AndroidViewModel(app) {
         require(!restricted(it) && !it.endsWith("/Android", true)) { "Protected by Android: ${File(it).name}" }
     }
 
-    private fun run(label: String, block: () -> Unit) =
-        Ops.run(getApplication(), label, block) { selected = emptySet(); refresh() }
+    private fun files(p: String) = File(p).walkTopDown().map { it.path }.toList()
+
+    private fun run(label: String, block: (MutableList<String>) -> Unit): Boolean {
+        val touched = ArrayList<String>()
+        var gone = emptySet<String>()
+        return Ops.run(getApplication(), label, {
+            try { block(touched) } finally {
+                gone = touched.filterTo(HashSet()) { !File(it).exists() }
+                if (touched.isNotEmpty()) android.media.MediaScannerConnection.scanFile(getApplication(), touched.toTypedArray(), null, null)
+            }
+        }) {
+            selected = emptySet()
+            index = index.filter { it.path !in gone }
+            byCat = byCat.mapValues { e -> e.value.filter { it.path !in gone } }
+            recent = recent.mapValues { e -> e.value.filter { it.path !in gone } }.filterValues { it.isNotEmpty() }
+            folders.keys.toList().forEach { load(it) }
+            refresh()
+        }
+    }
 
     private fun free(dir: File, name: String): File {
         var f = File(dir, name); var i = 1
@@ -234,7 +264,7 @@ class Vm(app: Application) : AndroidViewModel(app) {
 
     fun paste(to: String) {
         val sources = clip; val move = cut
-        val started = run(if (move) "Moving" else "Copying") {
+        val started = run(if (move) "Moving" else "Copying") { t ->
             guard(sources); guard(listOf(to))
             for (p in sources) {
                 val src = File(p)
@@ -242,8 +272,10 @@ class Vm(app: Application) : AndroidViewModel(app) {
                 require(to != p && !to.startsWith("$p/")) { "Can't put a folder inside itself" }
                 if (move && src.parent == to) continue
                 val dst = free(File(to), src.name)
-                if (move && src.renameTo(dst)) continue
+                if (move) t.addAll(files(p))
+                if (move && src.renameTo(dst)) { t.addAll(files(dst.path)); continue }
                 try { Ops.copy(src, dst) } catch (e: Exception) { dst.deleteRecursively(); throw e }
+                t.addAll(files(dst.path))
                 if (move) check(src.deleteRecursively()) { "Copied, but couldn't remove ${src.name}" }
             }
         }
@@ -252,35 +284,37 @@ class Vm(app: Application) : AndroidViewModel(app) {
 
     fun delete() {
         val s = selected
-        run("Deleting") {
+        run("Deleting") { t ->
             guard(s)
-            for (p in s) { if (Ops.cancelled) break; check(File(p).deleteRecursively()) { "Couldn't delete ${File(p).name}" } }
+            for (p in s) { if (Ops.cancelled) break; t.addAll(files(p)); check(File(p).deleteRecursively()) { "Couldn't delete ${File(p).name}" } }
         }
     }
 
-    fun rename(path: String, name: String) = run("Renaming") {
+    fun rename(path: String, name: String) = run("Renaming") { t ->
         guard(listOf(path))
         require(name.isNotBlank() && '/' !in name && name != "." && name != "..") { "Invalid name" }
         val to = File(File(path).parent, name)
         require(!to.exists()) { "Name already exists" }
-        check(File(path).renameTo(to)) { "Rename failed" }
+        t.addAll(files(path)); check(File(path).renameTo(to)) { "Rename failed" }; t.addAll(files(to.path))
     }
 
     fun compress() {
         val src = selected.map(::File)
-        run("Compressing") {
+        run("Compressing") { t ->
             guard(src.map { it.path })
             val dir = src.first().parentFile!!
             val out = free(dir, (if (src.size == 1) src[0].nameWithoutExtension else "Archive") + ".zip")
             try { Ops.zip(src, out) } catch (e: Exception) { out.delete(); throw e }
+            t.add(out.path)
         }
     }
 
     fun extract() {
         val src = File(selected.first())
-        run("Extracting") {
+        run("Extracting") { t ->
             val out = free(src.parentFile!!, src.nameWithoutExtension)
             try { Ops.unzip(src, out) } catch (e: Exception) { out.deleteRecursively(); throw e }
+            t.addAll(files(out.path))
         }
     }
 }

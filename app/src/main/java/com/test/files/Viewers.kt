@@ -15,6 +15,7 @@ import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.animation.core.*
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.gestures.*
@@ -116,43 +117,50 @@ fun pretty(s: String): String {
 @Composable fun Editor(vm: Vm, path: String) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    var text by remember { mutableStateOf<String?>(null) }
-    var error by remember { mutableStateOf("") }
+    val chunks = remember { mutableStateListOf<String>() }
+    var state by remember { mutableStateOf("Loading…") }
+    var edits by remember { mutableStateOf(0) }
     fun toast(s: String) = Toast.makeText(ctx, s, Toast.LENGTH_SHORT).show()
+    fun split(s: String) = s.split('\n').chunked(60).map { it.joinToString("\n") }
     LaunchedEffect(path) {
         withContext(Dispatchers.IO) {
             runCatching {
-                require(File(path).length() <= 512 * 1024) { "File is over 512 KB, too large to edit here" }
+                require(File(path).length() <= 20 * 1024 * 1024) { "File is over 20 MB" }
                 val b = File(path).readBytes()
                 require(0.toByte() !in b) { "This looks like a binary file" }
-                Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(b)).toString()
+                split(Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(b)).toString())
             }
-        }.onSuccess { text = it }.onFailure { error = it.message ?: "Not UTF-8 text" }
+        }.onSuccess { chunks.addAll(it); state = "" }.onFailure { state = it.message ?: "Not UTF-8 text" }
     }
-    val value = text
-    if (value == null) { T(error.ifEmpty { "Loading…" }, color = Dim, m = Modifier.padding(16.dp)); return }
-    val code = vm.ext(path) !in listOf("txt", "md", "log")
+    if (state.isNotEmpty()) { T(state, color = Dim, m = Modifier.padding(16.dp)); return }
+    val mono = vm.ext(path) !in listOf("txt", "md")
+    val style = TextStyle(color = Fg, fontSize = 13.sp, fontFamily = if (mono) FontFamily.Monospace else SF)
     Column(Modifier.fillMaxSize().imePadding()) {
         Row(Modifier.padding(horizontal = 14.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Btn("Save") {
-                val snapshot = value
+                val snapshot = chunks.toList(); val at = edits
                 scope.launch {
                     val r = withContext(Dispatchers.IO) { runCatching {
                         require(!vm.restricted(path)) { "Protected folder" }
                         val tmp = File.createTempFile(".fm", ".tmp", File(path).parentFile)
-                        try { tmp.writeText(snapshot); check(tmp.renameTo(File(path))) { "Save failed" } } finally { tmp.delete() }
+                        try { tmp.writeText(snapshot.joinToString("\n")); check(tmp.renameTo(File(path))) { "Save failed" } } finally { tmp.delete() }
                     } }
-                    if (r.isSuccess) { vm.dirty = text != snapshot; toast("Saved") } else toast(r.exceptionOrNull()?.message ?: "Save failed")
+                    if (r.isSuccess) { vm.dirty = edits != at; toast("Saved") } else toast(r.exceptionOrNull()?.message ?: "Save failed")
                 }
             }
             if (vm.ext(path) == "json") Btn("Pretty Print", false) {
-                runCatching { JSONTokener(value).let { t -> t.nextValue(); require(t.nextClean() == 0.toChar()) } }
-                    .onSuccess { text = pretty(value); vm.dirty = true }.onFailure { toast("Invalid JSON") }
+                val all = chunks.joinToString("\n")
+                runCatching { JSONTokener(all).let { t -> t.nextValue(); require(t.nextClean() == 0.toChar()) } }
+                    .onSuccess { val p = split(pretty(all)); chunks.clear(); chunks.addAll(p); edits++; vm.dirty = true }
+                    .onFailure { toast("Invalid JSON") }
             }
         }
-        BasicTextField(value, { if (it != text) vm.dirty = true; text = it },
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).then(if (code) Modifier.horizontalScroll(rememberScrollState()) else Modifier).padding(14.dp),
-            textStyle = TextStyle(color = Fg, fontSize = 13.sp, fontFamily = if (code) FontFamily.Monospace else SF), cursorBrush = SolidColor(Orange))
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(14.dp)) {
+            items(chunks.size) { n ->
+                BasicTextField(chunks[n], { if (it != chunks[n]) { edits++; vm.dirty = true }; chunks[n] = it },
+                    Modifier.fillMaxWidth(), textStyle = style, cursorBrush = SolidColor(Orange))
+            }
+        }
     }
 }
 
@@ -186,7 +194,7 @@ fun loadApps(c: Context, all: Boolean = false): List<AppInfo> {
                 Btn("Allow usage access") { ctx.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
             }
         }
-        if (list == null) item { T("Loading apps…", color = Dim, m = Modifier.padding(16.dp)) }
+        if (list == null) item { Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) { Spinner(); T("Loading apps…", color = Dim, m = Modifier.padding(start = 10.dp)) } }
         items(list.orEmpty(), key = { it.pkg }) { a ->
             Row(Modifier.fillMaxWidth().clickable {
                 ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${a.pkg}")))
@@ -230,18 +238,31 @@ fun loadApps(c: Context, all: Boolean = false): List<AppInfo> {
 @Composable fun SettingsPage(vm: Vm) {
     val ctx = LocalContext.current
     val version = remember { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "" }
-    val repo = "https://github.com/usr176/FManager"
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        T("Theme", 12, Dim, true)
-        Column(Modifier.fillMaxWidth().card().padding(6.dp)) {
-            listOf("System default", "Light", "Dark").forEachIndexed { n, s -> Option(s, vm.theme == n) { vm.saveTheme(n) } }
+    val themes = listOf("System default", "Light", "Dark")
+    var open by remember { mutableStateOf(false) }
+    fun visit(url: String) { runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        T("Appearance", 12, Dim, true)
+        Column(Modifier.fillMaxWidth().card()) {
+            Row(Modifier.fillMaxWidth().clickable { open = !open }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                T("Theme", m = Modifier.weight(1f)); T(themes[vm.theme], 13, Dim, m = Modifier.padding(end = 8.dp)); Ic("down", Dim)
+            }
+            if (open) themes.forEachIndexed { n, s -> Option(s, vm.theme == n) { vm.saveTheme(n); open = false } }
         }
-        Box(Modifier.padding(vertical = 12.dp).fillMaxWidth().height(1.dp).background(Line))
-        T("About", 12, Dim, true)
-        T("Developer: usr17")
-        T("Version: $version")
-        Btn("GitHub repository", false) { runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(repo))) } }
-        T(repo, 11, Dim)
+        T("Version: $version", 13, Dim, m = Modifier.align(Alignment.CenterHorizontally).padding(top = 12.dp))
+        Column(Modifier.fillMaxWidth().card().padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            T("About app", 22, bold = true)
+            BasicText("FManager is a fast, compact file manager to browse, organise and open the files on your phone and SD card.",
+                style = TextStyle(color = Fg, fontSize = 14.sp, fontFamily = SF))
+            T("Development & design:", bold = true)
+            Row(Modifier.clickable { visit("https://github.com/usr176") }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                T("@usr176", 15, Accent, true, Modifier.padding(end = 6.dp)); Ic("link", Accent)
+            }
+            Row(Modifier.fillMaxWidth().ring().background(Orange, RoundedCornerShape(50)).clickable { visit("https://github.com/usr176/FManager") }.padding(22.dp, 14.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                T("Report a bug", 15, Color(0xFF09090B), true, Modifier.weight(1f)); Ic("bug", Color(0xFF09090B))
+            }
+        }
     }
 }
 
@@ -268,10 +289,7 @@ private fun details(paths: List<String>): List<Pair<String, String>> {
     val date = DateFormat.getDateTimeInstance()
     out.add("Type" to if (f.isDirectory) "Folder" else MimeTypeMap.getSingleton().getMimeTypeFromExtension(f.extension.lowercase()) ?: "Unknown")
     out.add("Full path" to f.path)
-    out.add("Last modification" to date.format(Date(a.lastModifiedTime().toMillis())))
-    out.add("Last access" to date.format(Date(a.lastAccessTime().toMillis())))
-    out.add("Created" to "Unavailable")
-    out.add("Permissions" to perms(Os.stat(f.path).st_mode))
+    out.add("Last Modified" to date.format(Date(a.lastModifiedTime().toMillis())))
     if (f.isFile) {
         val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(f.path, o)
@@ -307,4 +325,23 @@ private fun details(paths: List<String>): List<Pair<String, String>> {
 @Composable fun Spinner() {
     val angle by rememberInfiniteTransition(label = "spin").animateFloat(0f, 360f, infiniteRepeatable(tween(900, easing = LinearEasing)), label = "angle")
     Canvas(Modifier.size(18.dp)) { drawArc(Orange, angle, 270f, false, style = Stroke(2.dp.toPx())) }
+}
+
+class Apk(val icon: ImageBitmap?, val installed: Boolean)
+private val apkCache = android.util.LruCache<String, Apk>(100)
+
+@Composable fun apkInfo(i: Item): Apk? {
+    val ctx = LocalContext.current
+    val key = "${i.path}:${i.time}"
+    val info by produceState(apkCache.get(key), key) {
+        value = apkCache.get(key) ?: withContext(Dispatchers.IO) {
+            runCatching {
+                val pm = ctx.packageManager
+                val p = pm.getPackageArchiveInfo(i.path, 0)!!
+                val a = p.applicationInfo!!.apply { sourceDir = i.path; publicSourceDir = i.path }
+                Apk(a.loadIcon(pm).toBitmap(96, 96).asImageBitmap(), runCatching { pm.getPackageInfo(p.packageName, 0) }.isSuccess)
+            }.getOrDefault(Apk(null, false)).also { apkCache.put(key, it) }
+        }
+    }
+    return info
 }
