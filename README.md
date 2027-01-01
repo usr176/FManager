@@ -10,8 +10,8 @@
   <img src="https://img.shields.io/badge/Android-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Android" />
 </p>
 
-A customized Android file manager and explorer inspired by the clarity, and layered depth of Windows Files 4.0.
-Built with Kotlin and Jetpack Compose, FManager pairs a warm, focused visual identity with fast and simple local navigation.
+A customized Android file manager and explorer inspired by the clarity and design of Windows Files 4.0.
+Built with Kotlin and Jetpack Compose, FManager focuses on fast and simple local navigation.
 
 ## Planned Highlights
 * **Familiar, structured browsing:** Clean folder hierarchies, quick paths, and responsive layout adaptation.
